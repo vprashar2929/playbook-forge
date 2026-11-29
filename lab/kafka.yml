@@ -77,7 +77,19 @@
 
     - name: Format the empty lab broker
       ansible.builtin.command:
-        argv: [runuser, -u, kafka, --, /opt/kafka/bin/kafka-storage.sh, format, --standalone, -t, "{{ kafka_id.stdout | trim }}", -c, /etc/kafka/server.properties]
+        argv:
+          - runuser
+          - -u
+          - kafka
+          - --
+          - /opt/kafka/bin/kafka-storage.sh
+          - format
+          - --standalone
+          - -t
+          - "{{ kafka_id.stdout | trim }}"
+          - -c
+          - /etc/kafka/server.properties
+        creates: /var/lib/kafka/meta.properties
       environment:
         LOG_DIR: /var/log/kafka
 

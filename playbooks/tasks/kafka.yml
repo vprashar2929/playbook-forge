@@ -10,7 +10,7 @@
 
 - name: Match voter identities to the inventory
   vars:
-    voters: "{{ (quorum.stdout_lines | select('match','^CurrentVoters:') | first).split(':',1)[1] | trim | from_json }}"
+    voters: "{{ (quorum.stdout_lines | select('match', '^CurrentVoters:') | first).split(':', 1)[1] | trim | from_json }}"
     voter_ids: "{{ voters | map(attribute='id') | list if voters and voters[0] is mapping else voters }}"
   ansible.builtin.assert:
     that:

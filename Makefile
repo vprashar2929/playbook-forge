@@ -1,10 +1,11 @@
 PYTHON ?= python3.12
-VENV := .venv
-PLAY := $(VENV)/bin/ansible-playbook
+VENV ?= $(HOME)/.local/share/playbook-forge/venv
+export PATH := $(PATH):$(VENV)/bin
+PLAY := ansible-playbook
 LAB := -i inventories/lab/hosts.yml
 INSTANCES := forge-redis forge-kafka
 
-.PHONY: tools lab ready patch rollback-drill stop
+.PHONY: tools check lab ready patch rollback-drill stop
 tools: $(VENV)/.installed
 
 $(VENV)/.installed: requirements.txt
@@ -12,20 +13,33 @@ $(VENV)/.installed: requirements.txt
 	$(VENV)/bin/python -m pip install -r requirements.txt
 	touch $@
 
-lab: tools
+$(VENV)/.dev-installed: $(VENV)/.installed requirements-dev.txt
+	$(VENV)/bin/python -m pip install -r requirements-dev.txt
+	touch $@
+
+check: $(VENV)/.dev-installed
+	PATH="$(abspath $(VENV))/bin:$$PATH" $(VENV)/bin/ansible-lint --offline --profile production
+	$(VENV)/bin/ansible-playbook -i localhost, tests/window.yml
+	PATH="$(VENV)/bin:$$PATH" sh tests/selection.sh
+
+ifeq ($(shell command -v ansible-playbook),)
+lab ready patch rollback-drill: tools
+endif
+
+lab:
 	@set -e; for vm in $(INSTANCES); do \
 		if limactl list --format '{{.Name}}' | grep -Fxq "$$vm"; then limactl start -y "$$vm"; \
 		else limactl start -y --name="$$vm" ./lab/lima.yaml; fi; \
 	done
 	$(PLAY) $(LAB) lab/setup.yml
 
-ready: tools
-	./scripts/run-patch $(LAB)
+ready:
+	$(PLAY) $(LAB) playbooks/patch.yml
 
-patch: tools
-	./scripts/run-patch $(LAB) -e patch_apply=true
+patch:
+	$(PLAY) $(LAB) playbooks/patch.yml -e patch_apply=true
 
-rollback-drill: tools
+rollback-drill:
 	$(PLAY) $(LAB) lab/rollback-drill.yml
 
 stop:

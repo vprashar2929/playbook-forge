@@ -1,0 +1,99 @@
+---
+- name: Select only the published repositories approved for this window
+  ansible.builtin.set_fact:
+    dnf_repos: "{{ patch_repos | map('regex_replace', '^', '--repo=') | list }}"
+
+- name: Verify each advisory exists in the approved content
+  ansible.builtin.command:
+    argv: "{{ ['dnf', '-q'] + dnf_repos + ['repoquery', '--available', '--advisory=' ~ item, '--qf', '%{name}'] }}"
+  loop: "{{ patch_advisories }}"
+  register: advisory
+  changed_when: false
+  failed_when: advisory.rc != 0 or advisory.stdout_lines | length == 0
+
+- name: Stage the advisory upgrade and its dependencies without installing them
+  ansible.builtin.command:
+    argv: >-
+      {{ ['dnf', '-y'] + dnf_repos + ['--best', '--setopt=install_weak_deps=False', '--setopt=installonly_limit=0',
+         '--advisories=' ~ (patch_advisories | join(',')), 'upgrade', '--downloadonly', '--downloaddir=' ~ stage.path] }}
+  changed_when: false
+
+- name: List the staged RPMs
+  ansible.builtin.find:
+    paths: "{{ stage.path }}"
+    patterns: '*.rpm'
+  register: staged
+
+- name: Select the local RPM files for the offline transaction
+  ansible.builtin.set_fact:
+    staged_rpms: "{{ staged.files | map(attribute='path') | sort }}"
+    missing_builds: "{{ patch_targets_nevra | difference(installed_builds) }}"
+
+- name: Read the builds from the staged RPM headers
+  ansible.builtin.command:
+    argv: "{{ ['rpm', '-qp', '--queryformat', '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\\n'] + staged_rpms }}"
+  register: headers
+  changed_when: false
+  when: staged_rpms | length > 0
+
+- name: Require exactly the approved missing builds before stopping a service
+  ansible.builtin.assert:
+    that: (headers.stdout_lines | default([]) | map('regex_replace', '-0:', '-') | sort) == (missing_builds | sort)
+    fail_msg: The staged advisory RPMs differ from the approved missing builds.
+
+- name: Require a trusted signature on every staged RPM
+  ansible.builtin.command:
+    argv: [rpmkeys, --checksig, --verbose, "{{ item }}"]
+  loop: "{{ staged_rpms }}"
+  register: signature
+  changed_when: false
+  failed_when: >-
+    signature.rc != 0 or signature.stdout is not search('(?m)Signature.*: OK$')
+
+- name: Copy the host's DNF configuration for the offline transaction
+  ansible.builtin.copy:
+    src: /etc/dnf/dnf.conf
+    dest: "{{ stage.path }}/dnf.conf"
+    remote_src: true
+    mode: preserve
+  changed_when: false
+  when: staged_rpms | length > 0
+
+- name: Keep earlier bootable kernels during this transaction
+  ansible.builtin.lineinfile:
+    path: "{{ stage.path }}/dnf.conf"
+    regexp: '^\s*installonly_limit\s*='
+    insertafter: '^\[main\]'
+    line: installonly_limit=0
+  changed_when: false
+  when: staged_rpms | length > 0
+
+- name: Preview the offline installation with the host's DNF policy
+  ansible.builtin.dnf:
+    name: "{{ staged_rpms }}"
+    state: present
+  check_mode: true
+  changed_when: false
+  register: preview
+  when: staged_rpms | length > 0
+
+- name: Record the DNF install and replacement plan
+  ansible.builtin.set_fact:
+    package_plan:
+      install: >-
+        {{ preview.results | default([]) | select('match', '^Installed: ')
+           | map('regex_replace', '^Installed: ', '') | map('regex_replace', '-0:', '-') | sort }}
+      replace: "{{ preview.results | default([]) | select('match', '^Removed: ') | map('regex_replace', '^Removed: ', '') | sort }}"
+
+- name: Require the reviewed builds and allow only same-package replacements
+  vars:
+    # Strip version and release, retaining the package name and architecture.
+    version_release: '-[^-]+-[^-]+(?=[.][^.]+$)'
+  ansible.builtin.assert:
+    that:
+      - package_plan.install == (missing_builds | sort)
+      - package_plan.replace | select('match', '^kernel-') | list | length == 0
+      - >-
+        package_plan.replace | map('regex_replace', version_release, '')
+        | difference(missing_builds | map('regex_replace', version_release, '')) | length == 0
+    fail_msg: DNF proposed changes outside the reviewed builds or removal of an installed kernel.

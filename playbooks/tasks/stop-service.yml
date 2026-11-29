@@ -41,3 +41,4 @@
 
     - name: Clear the verified Kafka shutdown status
       ansible.builtin.command: systemctl reset-failed kafka.service
+      changed_when: true

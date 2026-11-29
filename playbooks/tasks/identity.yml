@@ -1,8 +1,43 @@
 ---
+- name: Open the run record on the control node
+  delegate_to: localhost
+  become: false
+  when: inventory_hostname == ansible_play_hosts_all[0]
+  block:
+    - name: Create the private report directory
+      ansible.builtin.file:
+        path: "{{ report_root }}"
+        state: directory
+        mode: '0700'
+      changed_when: false
+      when: launcher_window | length == 0
+
+    - name: Allocate a directory for this invocation
+      ansible.builtin.tempfile:
+        path: "{{ report_root }}"
+        state: directory
+        prefix: window-
+      register: local_window
+      changed_when: false
+      when: launcher_window | length == 0
+
+    - name: Save the selected hosts before connecting
+      ansible.builtin.copy:
+        dest: "{{ window_dir }}/targets.json"
+        content: "{{ ansible_play_hosts_all | to_nice_json }}\n"
+        mode: '0600'
+      changed_when: false
+
+    - name: Show where the run records are written
+      ansible.builtin.debug:
+        msg: "Window evidence: {{ window_dir }}"
+
+- name: Gather host facts after recording the selection
+  ansible.builtin.gather_facts:
+
 - name: Match identity, role, topology and explicit change inputs
   ansible.builtin.assert:
     that:
-      - lookup('env','FORGE_WINDOW') | length > 0
       - ansible_facts['hostname'] == expected_hostname
       - patch_topology != 'cluster' or expected_ip is defined
       - expected_ip is undefined or expected_ip in ansible_facts['all_ipv4_addresses']
@@ -12,6 +47,9 @@
       - patch_topology in ['single_node','cluster']
       - patch_change_id | length > 0 and recovery_reference | length > 0
       - patch_repos | length > 0 and patch_advisories | length > 0 and patch_targets_nevra | length > 0
+      - patch_repos | reject('match', '^[A-Za-z0-9_.:-]+$') | list | length == 0
+      - patch_advisories | reject('match', '^[A-Za-z0-9_.:-]+$') | list | length == 0
+      - patch_kernel.endswith('.' ~ ansible_facts['architecture'])
       - patch_kernel is match('^[0-9][a-zA-Z0-9._+-]+$')
       - ('kernel-core-' ~ patch_kernel) in patch_targets_nevra
       - patch_topology != 'single_node' or single_node_outage_approved | default(false) | bool
@@ -22,7 +60,7 @@
   ansible.builtin.assert:
     that: lookup('ansible.builtin.fileglob', inventory_dir ~ '/maintenance/' ~ patch_role ~ '/' ~ item ~ '.yml') | length > 0
     fail_msg: "Supply the reviewed {{ patch_role }}/{{ item }} procedure for this topology."
-  loop: "{{ ['precheck','prepare','peers_offline','returned'] if patch_apply | default(false) | bool else ['precheck'] }}"
+  loop: "{{ ['precheck', 'prepare', 'peers_offline', 'returned'] if patch_apply | default(false) | bool else ['precheck'] }}"
   when: patch_topology == 'cluster'
 
 - name: Record the boot identity on entry

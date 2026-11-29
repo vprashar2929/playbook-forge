@@ -3,6 +3,7 @@
   hosts: redis
   become: true
   vars:
+    ansible_cli: "{{ ansible_playbook_python | dirname }}/ansible-playbook"
     fixture: /etc/systemd/system/redis.service.d/90-forge-drill.conf
     hold_path: /var/lib/playbook-forge-os.hold
   tasks:
@@ -57,8 +58,9 @@
           delegate_to: localhost
           become: false
           ansible.builtin.command:
-            argv: ["{{ playbook_dir }}/../scripts/run-patch", -i, "{{ inventory_file }}", -e, patch_apply=true]
+            argv: ["{{ ansible_cli }}", -i, "{{ inventory_file }}", "{{ playbook_dir }}/../playbooks/patch.yml", -e, patch_apply=true]
           register: patch
+          changed_when: true
           failed_when: patch.rc != 2 or 'Maintenance held on lima-forge-redis' not in patch.stdout
 
         - name: Verify that the failure happened after booting the approved kernel
@@ -80,13 +82,16 @@
           delegate_to: localhost
           become: false
           ansible.builtin.command:
-            argv: ["{{ playbook_dir }}/../scripts/run-patch", --recover, -i, "{{ inventory_file }}", --limit, "{{ inventory_hostname }}"]
+            argv: ["{{ ansible_cli }}", -i, "{{ inventory_file }}", "{{ playbook_dir }}/../playbooks/recover.yml", --limit, "{{ inventory_hostname }}"]
+          changed_when: true
 
         - name: Check that the reviewed host stays held after recovery
           ansible.builtin.stat:
             path: "{{ hold_path }}/window.json"
           register: held
-        - ansible.builtin.assert:
+
+        - name: Require a durable recovery record on the held host
+          ansible.builtin.assert:
             that: held.stat.isreg | default(false)
       always:
         - name: Remove the lab-only fixture

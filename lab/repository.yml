@@ -41,9 +41,11 @@
   block:
     - name: Index the lab RPMs
       ansible.builtin.command: createrepo_c /srv/forge-repo
+      changed_when: true
 
     - name: Publish the lab advisory
       ansible.builtin.command: modifyrepo_c --mdtype=updateinfo /srv/forge-updateinfo.xml /srv/forge-repo/repodata
+      changed_when: true
 
 - name: Configure the opt-in guest-local content source
   ansible.builtin.yum_repository:

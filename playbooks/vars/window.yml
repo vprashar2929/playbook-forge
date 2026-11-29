@@ -1,3 +1,6 @@
 ---
+report_root: "{{ playbook_dir | dirname }}/.run"
+launcher_window: "{{ lookup('ansible.builtin.env', 'FORGE_WINDOW') }}"
+window_dir: "{{ launcher_window or hostvars[ansible_play_hosts_all[0]].local_window.path }}"
 hold_path: /var/lib/playbook-forge-os.hold
 kafka_connection: "{{ ['--bootstrap-server', kafka_bootstrap] + (['--command-config', kafka_command_config] if kafka_command_config is defined else []) }}"

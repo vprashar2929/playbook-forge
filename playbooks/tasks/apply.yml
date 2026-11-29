@@ -1,0 +1,179 @@
+---
+- name: Apply the approved host window
+  block:
+    - name: Take an exclusive host hold
+      ansible.builtin.command:
+        argv: [mkdir, -m, '0700', "{{ hold_path }}"]
+      changed_when: true
+
+    - name: Mark progress before any disruptive action
+      ansible.builtin.include_tasks: evidence.yml
+      vars: {outcome: in progress - verify if interrupted}
+
+    - name: Save recovery context on the host
+      ansible.builtin.copy:
+        dest: "{{ hold_path }}/window.json"
+        mode: '0600'
+        content: >-
+          {{ {'host': inventory_hostname, 'role': patch_role, 'before': prior_kernel,
+          'target': patch_kernel, 'change': patch_change_id, 'backup': backup_dir} | to_nice_json }}
+
+    - name: Create a private configuration backup directory
+      ansible.builtin.file:
+        path: "{{ backup_dir }}"
+        state: directory
+        mode: '0700'
+
+    - name: Back up the configured service files
+      ansible.builtin.command:
+        argv: "{{ ['tar', '-cf', backup_dir ~ '/config.tar', '-C', '/', '--'] + (config_paths | map('regex_replace', '^/', '') | list) }}"
+      changed_when: true
+
+    - name: Verify backup contents agree with the source files
+      ansible.builtin.command:
+        argv: [tar, -df, "{{ backup_dir }}/config.tar", -C, /]
+      changed_when: false
+
+    - name: Record successful archive verification
+      ansible.builtin.set_fact: {backup_verified: true}
+
+    - name: Read the transaction history before installing RPMs
+      ansible.builtin.command: dnf -q -C --disablerepo=* history list
+      environment: {LC_ALL: C}
+      register: history_before
+      changed_when: false
+      when: staged_rpms | length > 0
+
+    - name: Prepare the member for removal or perform approved planned failover
+      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/prepare.yml"
+      when: patch_topology == 'cluster'
+
+    - name: Stop the service and verify the shutdown
+      ansible.builtin.import_tasks: stop-service.yml
+
+    - name: Verify surviving peers after the member stopped
+      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/peers_offline.yml"
+      when: patch_topology == 'cluster'
+
+    - name: Install the verified local RPMs with all repositories disabled
+      ansible.builtin.dnf:
+        name: "{{ staged_rpms }}"
+        state: present
+      register: transaction
+      when: staged_rpms | length > 0
+
+    - name: Verify DNF performed the reviewed transaction
+      ansible.builtin.assert:
+        that: (transaction.results | sort) == (preview.results | sort)
+      when: staged_rpms | length > 0
+
+    - name: Capture the latest local DNF history entry after installation
+      ansible.builtin.command: dnf -C --disablerepo=* history info last
+      environment: {LC_ALL: C}
+      register: history
+      changed_when: false
+      when: staged_rpms | length > 0
+
+    - name: Attribute the new history entry to this installation
+      vars:
+        previous_id: "{{ history_before.stdout | regex_findall('(?m)^ *([0-9]+) +[|]') | first | default(0) | int }}"
+        latest_id: "{{ history.stdout | regex_findall('(?m)^Transaction ID *: *([0-9]+)$') | first | int }}"
+      ansible.builtin.set_fact:
+        transaction_id: "{{ latest_id | int if latest_id | int == (previous_id | int) + 1 else none }}"
+      when: staged_rpms | length > 0
+
+    - name: Require an unambiguous transaction before reboot
+      ansible.builtin.assert:
+        that: transaction_id is not none
+        fail_msg: DNF history changed concurrently. Review the package results and history before continuing.
+      when: staged_rpms | length > 0
+
+    - name: Save transaction evidence off the host
+      ansible.builtin.include_tasks: evidence.yml
+      vars: {outcome: packages verified - awaiting boot and platform checks}
+
+    - name: Verify target and previous boot entries exist
+      ansible.builtin.command:
+        argv: [grubby, "--info=/boot/vmlinuz-{{ item }}"]
+      loop: "{{ [prior_kernel, patch_kernel] if prior_kernel != patch_kernel else [patch_kernel] }}"
+      changed_when: false
+
+    - name: Check whether the installed change requires a reboot
+      ansible.builtin.command: needs-restarting -r
+      environment: {LC_ALL: C}
+      register: after_hint
+      changed_when: false
+      failed_when: after_hint.rc not in [0, 1] or (after_hint.rc == 1 and 'Reboot is required' not in after_hint.stdout)
+
+    - name: Decide whether to reboot or restore only the stopped service
+      ansible.builtin.set_fact:
+        reboot_required: "{{ prior_kernel != patch_kernel or after_hint.rc == 1 or patch_force_reboot | default(false) | bool }}"
+
+    - name: Select the approved kernel for the next boot
+      ansible.builtin.command:
+        argv: [grubby, --set-default, "/boot/vmlinuz-{{ patch_kernel }}"]
+      changed_when: true
+      when: prior_kernel != patch_kernel
+
+    - name: Reboot the guest and reconnect
+      ansible.builtin.reboot:
+        reboot_timeout: "{{ patch_reboot_timeout | default(300) }}"
+      when: reboot_required
+
+    - name: Restore the service when a host reboot is unnecessary
+      ansible.builtin.systemd_service:
+        name: "{{ patch_role }}"
+        state: started
+      when: not reboot_required
+
+    - name: Verify the running kernel after maintenance
+      ansible.builtin.import_tasks: verify-kernel.yml
+
+    - name: Save the post-change RPM inventory
+      ansible.builtin.include_tasks: snapshot.yml
+      vars: {snapshot_phase: after}
+
+    - name: Require all approved builds to be installed
+      ansible.builtin.assert:
+        that: patch_targets_nevra | difference(installed_builds) | length == 0
+
+    - name: Verify no updates remain for the scoped advisories
+      ansible.builtin.command:
+        argv: "{{ ['dnf', '-q', '-C'] + dnf_repos + ['--advisories=' ~ (patch_advisories | join(',')), 'check-update'] }}"
+      changed_when: false
+
+    - name: Verify platform recovery across the observation interval
+      ansible.builtin.include_tasks: steady.yml
+
+    - name: Verify cluster rejoin and restore intended membership
+      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/returned.yml"
+      when: patch_topology == 'cluster'
+
+    - name: Verify the host needs no further reboot
+      ansible.builtin.command: needs-restarting -r
+      changed_when: false
+
+    - name: Close the verified host window
+      ansible.builtin.import_tasks: close-window.yml
+  rescue:
+    - name: Check whether the host hold still exists
+      ansible.builtin.stat:
+        path: "{{ hold_path }}"
+      register: failed_hold
+      failed_when: false
+      ignore_unreachable: true
+
+    - name: Describe the hold at the time of failure
+      ansible.builtin.set_fact:
+        hold_status: >-
+          {{ ('held' if failed_hold.stat.exists else 'hold absent')
+             if failed_hold.stat.exists is defined else 'hold status unknown' }}
+
+    - name: Record the failed step on the controller
+      ansible.builtin.include_tasks: evidence.yml
+      vars:
+        outcome: "{{ hold_status }} - {{ ansible_failed_task.name }}"
+
+    - name: Stop the selected group for Engineer review
+      ansible.builtin.fail:
+        msg: "Maintenance {{ hold_status }} on {{ inventory_hostname }}. Reconcile the host and controller evidence before retrying."

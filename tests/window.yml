@@ -1,0 +1,86 @@
+---
+- name: Verify kernel and hold handling on the controller
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    patch_change_id: fixture
+    patch_advisories: []
+    patch_targets_nevra: []
+    patch_role: redis
+    prior_kernel: before-maintenance
+    initial_boot: {stdout: fixture}
+    recovery_reference: fixture
+    window_dir: "{{ scratch.path }}/evidence"
+    hold_path: "{{ scratch.path }}/hold"
+    host_record: "{{ window_dir }}/host-{{ inventory_hostname | hash('sha256') }}.json"
+  tasks:
+    - name: Allocate a private test directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: scratch
+
+    - name: Exercise the patch tasks with isolated local files
+      block:
+        - name: Create the fixture hold
+          ansible.builtin.file:
+            path: "{{ hold_path }}"
+            state: directory
+            mode: '0700'
+
+        - name: Attempt to close with the evidence directory missing
+          block:
+            - name: Exercise the normal close tasks
+              ansible.builtin.include_tasks: ../playbooks/tasks/close-window.yml
+          rescue:
+            - name: Require the controller write to be the failed step
+              ansible.builtin.assert:
+                that: ansible_failed_task.name == 'Save the host outcome on the control node'
+
+        - name: Require the hold to survive the failed write
+          ansible.builtin.assert:
+            that: hold_path is directory
+
+        - name: Restore writable evidence storage
+          ansible.builtin.file:
+            path: "{{ window_dir }}"
+            state: directory
+            mode: '0700'
+
+        - name: Exercise an unexpected running kernel
+          block:
+            - name: Run the kernel check with a mismatching target
+              ansible.builtin.include_tasks: ../playbooks/tasks/verify-kernel.yml
+              vars:
+                patch_kernel: unexpected-build
+          rescue:
+            - name: Save the actual kernel in the failure record
+              ansible.builtin.include_tasks: ../playbooks/tasks/evidence.yml
+              vars:
+                outcome: "held - {{ ansible_failed_task.name }}"
+
+        - name: Verify the mismatch record
+          vars:
+            record: "{{ lookup('ansible.builtin.file', host_record) | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - record.kernel_observed == ansible_facts['kernel']
+              - record.kernel_before == prior_kernel
+              - record.outcome is match('^held - ')
+
+        - name: Close the verified fixture window
+          ansible.builtin.include_tasks: ../playbooks/tasks/close-window.yml
+
+        - name: Verify the final report and hold release
+          vars:
+            record: "{{ lookup('ansible.builtin.file', host_record) | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - record.outcome == 'patched and verified'
+              - hold_path is not exists
+      always:
+        - name: Remove the test directory
+          ansible.builtin.file:
+            path: "{{ scratch.path }}"
+            state: absent

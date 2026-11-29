@@ -1,4 +1,6 @@
 ansible_python_interpreter: /usr/bin/python3
+# OpenSSH resolves the Lima config before hashing the guest's address, port and user.
+ansible_control_path: "%(directory)s/%%C"
 patch_topology: single_node
 single_node_outage_approved: true
 kernel_build: 5.14.0-741.27.1.el9_9

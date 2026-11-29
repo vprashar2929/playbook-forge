@@ -1,17 +1,21 @@
 ---
 - name: Boot the retained kernel on one reviewed and reachable host
   hosts: patch_targets
+  gather_facts: false
   become: true
   any_errors_fatal: true
   vars_files: [vars/window.yml]
   tasks:
+    - name: Require exactly one selected recovery host
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+
     - name: Verify the change scope
       ansible.builtin.import_tasks: tasks/identity.yml
 
     - name: Require explicit approval and the tested single-node recovery topology
       ansible.builtin.assert:
         that:
-          - ansible_play_hosts_all | length == 1
           - kernel_recovery_approved | default(false) | bool
           - patch_topology == 'single_node'
 
@@ -39,6 +43,7 @@
     - name: Select the known previous kernel
       ansible.builtin.command:
         argv: [grubby, --set-default, "/boot/vmlinuz-{{ held.before }}"]
+      changed_when: true
 
     - name: Reboot and reconnect under the previous kernel
       ansible.builtin.reboot:

@@ -1,0 +1,14 @@
+---
+- name: Read the running kernel
+  ansible.builtin.command: uname -r
+  register: booted
+  changed_when: false
+
+- name: Preserve the observed kernel for the host record
+  ansible.builtin.set_fact:
+    observed_kernel: "{{ booted.stdout }}"
+
+- name: Require the running kernel to match the approved build
+  ansible.builtin.assert:
+    that: observed_kernel == patch_kernel
+    fail_msg: "Expected {{ patch_kernel }}, observed {{ observed_kernel }}."
