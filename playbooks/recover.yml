@@ -49,6 +49,11 @@
       ansible.builtin.reboot:
         reboot_timeout: "{{ patch_reboot_timeout | default(300) }}"
 
+    - name: Capture the boot identity after recovery
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      register: final_boot
+      changed_when: false
+
     - name: Verify the recovery kernel
       ansible.builtin.command: uname -r
       register: recovery_kernel

@@ -9,6 +9,8 @@
     patch_advisories: []
     patch_targets_nevra: []
     patch_role: redis
+    baseline_health: {keys: '12'}
+    role_evidence: "{{ baseline_health }}"
     prior_kernel: before-maintenance
     initial_boot: {stdout: fixture}
     recovery_reference: fixture
@@ -68,9 +70,13 @@
               - record.kernel_observed == ansible_facts['kernel']
               - record.kernel_before == prior_kernel
               - record.outcome is match('^held - ')
+              - record.before_health == baseline_health
+              - record.last_health is none
 
         - name: Close the verified fixture window
           ansible.builtin.include_tasks: ../playbooks/tasks/close-window.yml
+          vars:
+            post_health: {keys: '13'}
 
         - name: Verify the final report and hold release
           vars:
@@ -78,6 +84,8 @@
           ansible.builtin.assert:
             that:
               - record.outcome == 'patched and verified'
+              - record.before_health == baseline_health
+              - record.last_health['keys'] == '13'
               - hold_path is not exists
       always:
         - name: Remove the test directory

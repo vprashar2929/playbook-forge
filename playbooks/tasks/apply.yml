@@ -120,6 +120,11 @@
         reboot_timeout: "{{ patch_reboot_timeout | default(300) }}"
       when: reboot_required
 
+    - name: Capture the boot identity after maintenance
+      ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+      register: final_boot
+      changed_when: false
+
     - name: Restore the service when a host reboot is unnecessary
       ansible.builtin.systemd_service:
         name: "{{ patch_role }}"

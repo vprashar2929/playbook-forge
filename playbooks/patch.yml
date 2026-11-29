@@ -90,6 +90,7 @@
     - name: Preserve the platform baseline
       ansible.builtin.set_fact:
         baseline_health: "{{ role_evidence }}"
+        post_health: null
         baseline_failed_units: "{{ failed_units.stdout_lines }}"
 
     - name: Save the pre-change RPM inventory
