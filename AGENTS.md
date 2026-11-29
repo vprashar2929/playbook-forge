@@ -13,7 +13,8 @@ An Engineer runs `ansible-playbook` from the Mac to patch Enterprise Linux 9 hos
 
 ## Preserve the patch workflow
 
-- Keep patch decisions in Ansible YAML. Use named tasks, `snake_case` variables, and fully qualified modules such as `ansible.builtin.dnf`. For a read-only command, use `changed_when: false` and handle its documented return codes. Keep custom Python files out of the pilot.
+Apply the [Ansible and Makefile conventions](CONTRIBUTING.md#ansible-and-makefile-conventions) whenever you change a play, task, or Make target. Keep patch decisions in Ansible YAML and custom Python files out of the pilot.
+
 - Keep direct CLI use working. The default run checks readiness and stages signed RPMs. Installing them requires `patch_apply=true`. Keep Lima-specific setup and connection details in the lab files.
 - Process one host at a time. A failed check stops the selected rollout. Preserve the hold for the Engineer when maintenance fails. On success, save verified evidence on the controller before releasing the hold.
 - Verify platform health through Redis replication and persistence or Kafka quorum and partition checks. Keep baseline observations separate from post-maintenance results. A retained-kernel recovery verifies the previous kernel and service health. Package and data restoration follow separate procedures.

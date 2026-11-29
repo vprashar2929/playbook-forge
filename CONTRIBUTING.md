@@ -12,11 +12,27 @@ make check
 
 This installs the pinned development tools outside the checkout, runs the [Ansible Lint production profile](https://docs.ansible.com/projects/lint/profiles/#production), and exercises host selection, evidence, and hold handling on the controller. CI runs the same target. Lima is only needed for the VM scenarios below.
 
+## Ansible and Makefile conventions
+
+### Ansible
+
+- Give plays, blocks, and tasks names that tell the Engineer what is happening. Keep the patch sequence readable in the top-level play. Extract a task file when it has a clear responsibility, such as checking Redis health. Keep environment-specific values in inventory and use descriptive `snake_case` variables. [Ansible playbook and inventory guidance](https://docs.ansible.com/projects/ansible/latest/tips_tricks/ansible_tips_tricks.html)
+- Prefer a fully qualified module that expresses the desired state, such as `ansible.builtin.dnf`. When a platform CLI provides the check you need, use `ansible.builtin.command` with `argv` for variable arguments. Use `shell` only when the task needs shell features.
+- Make repeat runs idempotent. Mark read-only probes with `changed_when: false`. For a mutating command, check whether work is needed and report a change only when it occurs. Handle expected nonzero exit codes explicitly and let unexpected failures stop the rollout. [Ansible error and change handling](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_error_handling.html)
+- Use a notified handler for a configuration-driven service restart. Keep an ordered patch reboot and its subsequent health checks visible in the maintenance workflow. [Ansible handlers](https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_handlers.html)
+
+### Makefile
+
+- Keep recipes short. Targets such as `ready` and `patch` should call the same playbook an Engineer runs directly. Put host selection checks, patch decisions, and recovery logic in Ansible.
+- Declare action targets in `.PHONY`. For a generated file or installation stamp, list the files it depends on and create it only after its recipe succeeds. [GNU Make guidance on phony targets](https://www.gnu.org/software/make/manual/html_node/Phony-Targets.html)
+- Use tab-indented recipes and shell syntax that works with `/bin/sh` on the Mac and in CI. Propagate failures from each step, including commands inside loops. A failed playbook must cause its Make target to fail. [GNU Make recipe semantics](https://www.gnu.org/software/make/manual/html_node/Recipes.html)
+
 ## Verify the behavior you changed
 
 | Change | What to check |
 | --- | --- |
 | Documentation | Check the referenced paths and follow any setup or operator steps you changed. |
+| Makefile target | Preview the changed recipe, then run the target. For example, use `make -n ready` followed by `make ready` against the disposable lab. |
 | Provisioning | Run `make lab` on a fresh lab, then run it again. Redis should answer `PING` on its VM and Kafka should list the `forge-pilot` topic on its own VM. |
 | Patching | Run `make ready`, then `make patch` twice. Check the running kernel and service on each guest. The second apply should report both hosts already current and healthy. |
 | Failure reporting or recovery | On a fresh lab, run `make rollback-drill` **before the first successful patch**. Compare the failed Redis report with the recovery report and check that Kafka kept its original boot ID. |
