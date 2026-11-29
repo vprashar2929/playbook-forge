@@ -6,7 +6,7 @@ The [Kubernetes patch pilot](docs/kubernetes-pilot.md) uses the same OS patch pl
 
 ## Patch architecture
 
-The Engineer selects the approved hosts from a private inventory. The default run checks readiness and records the package plan. With `patch_apply=true`, Ansible patches one host at a time and checks its platform before advancing. A host that is already current and healthy skips maintenance. The Kubernetes pilot accepts one node per invocation.
+The Engineer selects the approved hosts from a private inventory. The default run checks readiness and records the package plan. With `patch_apply=true`, Ansible patches one host at a time and checks its platform before advancing. A host that is already current and healthy skips maintenance. For Kubernetes, the patch playbook accepts one node per invocation.
 
 ![Ansible patch workflow from host selection and readiness through patching, platform verification, and recovery after a failed check.](docs/assets/ansible-patching-architecture.png)
 
