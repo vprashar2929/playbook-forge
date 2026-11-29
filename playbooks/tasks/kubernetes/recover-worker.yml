@@ -48,7 +48,8 @@
   ansible.builtin.command:
     argv: "{{ kube_cli + ['drain', kube_node, '--ignore-daemonsets', '--timeout=180s', '--request-timeout=190s'] }}"
   delegate_to: "{{ kube_observer }}"
-  changed_when: true
+  register: eviction
+  changed_when: eviction.stdout is search('(?m)^(pod/[^ ]+ evicted|node/[^ ]+ cordoned)$')
 
 - name: Verify peer workloads are available
   ansible.builtin.import_tasks: rollouts.yml

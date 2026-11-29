@@ -88,7 +88,7 @@
       '--request-timeout=' ~ ((kube_drain_timeout_seconds | default(180) | int) + 10) ~ 's'] }}
   delegate_to: "{{ kube_observer }}"
   register: eviction
-  changed_when: true
+  changed_when: eviction.stdout is search('(?m)^(pod/[^ ]+ evicted|node/[^ ]+ cordoned)$')
   failed_when: false
 
 - name: Record eviction results including any disruption-budget rejection

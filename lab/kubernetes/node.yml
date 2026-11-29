@@ -18,8 +18,9 @@
     mode: '0644'
 
 - name: Load bridge filtering now
-  ansible.builtin.command: modprobe br_netfilter
-  changed_when: false
+  ansible.builtin.command:
+    argv: [modprobe, br_netfilter]
+    creates: /sys/module/br_netfilter
 
 - name: Configure IP forwarding and bridge filtering
   ansible.builtin.copy:
@@ -27,9 +28,15 @@
     content: "net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\n"
     mode: '0644'
 
-- name: Apply the lab network settings
-  ansible.builtin.command: sysctl -p /etc/sysctl.d/90-forge-kube.conf
+- name: Read live forwarding and bridge-filter settings
+  ansible.builtin.command: sysctl -n net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables
+  register: live_network
   changed_when: false
+
+- name: Apply the lab network settings when the live values differ
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/90-forge-kube.conf
+  changed_when: true
+  when: live_network.stdout_lines != ['1', '1']
 
 - name: Create private staging and configuration directories
   ansible.builtin.file:
@@ -75,6 +82,7 @@
         SystemdCgroup = true
       [plugins.'io.containerd.cri.v1.images'.pinned_images]
         sandbox = 'registry.k8s.io/pause:3.10'
+  notify: Restart lab containerd
 
 - name: Install the runtime unit
   ansible.builtin.copy:
@@ -91,6 +99,7 @@
       KillMode=process
       [Install]
       WantedBy=multi-user.target
+  notify: Restart lab containerd
 
 - name: Configure the CRI probe endpoint
   ansible.builtin.copy:
@@ -98,12 +107,14 @@
     mode: '0644'
     content: "runtime-endpoint: unix:///run/containerd/containerd.sock\n"
 
+- name: Apply runtime configuration before enabling kubelet
+  ansible.builtin.meta: flush_handlers
+
 - name: Enable the runtime and kubelet
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     enabled: true
     state: started
-    daemon_reload: true
   loop: [containerd, kubelet]
 
 - name: Install the etcd snapshot and diagnostic clients on control-plane peers

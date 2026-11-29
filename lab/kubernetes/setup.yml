@@ -66,6 +66,14 @@
     - name: Publish the synthetic kernel advisory
       ansible.builtin.import_tasks: ../repository.yml
 
+  handlers:
+    - name: Restart lab containerd
+      ansible.builtin.systemd_service:
+        name: containerd
+        daemon_reload: true
+        state: restarted
+      throttle: 1
+
 - name: Bootstrap the first control plane
   hosts: kube_control_plane[0]
   become: true
