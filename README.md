@@ -78,6 +78,8 @@ The two-VM lab does not authorize a client change. A separate client-side readin
 
 The playbook prints its private `.run/window-…` directory and saves the selected hosts, per-host outcomes, and RPM inventories there. A selected host with no outcome file is unverified. If an outcome says `verified - hold release unconfirmed`, inspect the host hold before retrying. Keep the evidence on storage available to the Engineer independently of the guests.
 
+`before_health` contains the pre-patch baseline. `last_health` stays `null` until both post-maintenance platform checks pass. On a held patch, `outcome` identifies the failed step. After a reboot, Ansible reads `boot_id_after` as soon as it reconnects.
+
 For a consolidated `summary.json`, Ansible log, checksums and a checkout-wide lock across launcher invocations, use the optional [shell launcher](scripts/run-patch) with jq installed. It accepts the same inventory, limit and extra variables, plus `--recover` for recovery. An interrupted launcher can leave `.run/os-window.lock.d`. Reconcile that run before removing its lock.
 
 The [patch playbook](playbooks/patch.yml), [package verification tasks](playbooks/tasks/packages.yml) and [host maintenance tasks](playbooks/tasks/apply.yml) define the workflow for both entry points.
