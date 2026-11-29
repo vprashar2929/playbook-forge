@@ -1,0 +1,39 @@
+---
+- name: Inspect pods assigned to the target before eviction
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'pods', '-A', '--field-selector=spec.nodeName=' ~ kube_node, '-o', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: scheduled
+  changed_when: false
+
+- name: Inspect disruption allowances across namespaces
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'pdb', '-A'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: budgets
+  changed_when: false
+
+- name: Record the workload and disruption-budget review in the private window
+  ansible.builtin.copy:
+    dest: "{{ window_dir }}/eviction-review.txt"
+    mode: '0600'
+    content: |
+      {{ budgets.stdout }}
+      {% for pod in (scheduled.stdout | from_json)['items'] %}
+      {{ pod.metadata.namespace }}/{{ pod.metadata.name }} uid={{ pod.metadata.uid }}
+      owners={{ pod.metadata.ownerReferences | default([]) | map(attribute='kind') | join(',') }}
+      emptyDir={{ pod.spec.volumes | default([]) | selectattr('emptyDir', 'defined') | map(attribute='name') | join(',') }}
+      {% endfor %}
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Check volumes on each pod that the drain would evict
+  ansible.builtin.include_tasks: storage.yml
+  loop: "{{ (scheduled.stdout | from_json)['items'] }}"
+  loop_control:
+    loop_var: pod
+    label: "{{ pod.metadata.namespace }}/{{ pod.metadata.name }}"
+  when:
+    - "'DaemonSet' not in (pod.metadata.ownerReferences | default([]) | map(attribute='kind'))"
+    - "'kubernetes.io/config.mirror' not in pod.metadata.annotations | default({})"

@@ -1,0 +1,23 @@
+---
+- name: Request eviction for the reviewed UID through the disruption-budget API
+  vars:
+    endpoint: "/api/v1/namespaces/{{ pod.metadata.namespace }}/pods/{{ pod.metadata.name }}/eviction"
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['create', '--raw', endpoint, '-f', '-'] }}"
+    stdin: >-
+      {{ {'apiVersion': 'policy/v1', 'kind': 'Eviction', 'metadata': {'name': pod.metadata.name, 'namespace': pod.metadata.namespace},
+      'deleteOptions': {'preconditions': {'uid': pod.metadata.uid}}} | to_json }}
+  delegate_to: "{{ kube_observer }}"
+  changed_when: true
+
+- name: Wait until the reviewed UID leaves this node
+  ansible.builtin.command:
+    argv: >-
+      {{ kube_cli + ['get', 'pods', '-n', pod.metadata.namespace, '--field-selector=spec.nodeName=' ~ kube_node,
+         '-o', 'jsonpath={.items[*].metadata.uid}'] }}
+  delegate_to: "{{ kube_observer }}"
+  register: remaining
+  until: remaining.rc == 0 and pod.metadata.uid not in remaining.stdout.split()
+  retries: 24
+  delay: 5
+  changed_when: false

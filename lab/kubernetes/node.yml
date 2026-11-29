@@ -1,0 +1,144 @@
+---
+- name: Add the Kubernetes 1.32 RPM repository to the disposable lab
+  ansible.builtin.yum_repository:
+    name: kubernetes
+    description: Upstream Kubernetes v1.32
+    baseurl: https://pkgs.k8s.io/core:/stable:/v1.32/rpm/
+    gpgkey: https://pkgs.k8s.io/core:/stable:/v1.32/rpm/repodata/repomd.xml.key
+    gpgcheck: true
+
+- name: Install pinned Kubernetes tools and OS prerequisites
+  ansible.builtin.dnf:
+    name: [kubeadm-1.32.4, kubelet-1.32.4, kubectl-1.32.4, cri-tools, runc, iproute-tc, containernetworking-plugins, createrepo_c, dnf-plugins-core, grubby]
+
+- name: Enable bridge filtering after reboot
+  ansible.builtin.copy:
+    dest: /etc/modules-load.d/forge-kube.conf
+    content: "overlay\nbr_netfilter\n"
+    mode: '0644'
+
+- name: Load bridge filtering now
+  ansible.builtin.command:
+    argv: [modprobe, br_netfilter]
+    creates: /sys/module/br_netfilter
+
+- name: Configure IP forwarding and bridge filtering
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/90-forge-kube.conf
+    content: "net.ipv4.ip_forward=1\nnet.bridge.bridge-nf-call-iptables=1\n"
+    mode: '0644'
+
+- name: Read live forwarding and bridge-filter settings
+  ansible.builtin.command: sysctl -n net.ipv4.ip_forward net.bridge.bridge-nf-call-iptables
+  register: live_network
+  changed_when: false
+
+- name: Apply the lab network settings when the live values differ
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/90-forge-kube.conf
+  changed_when: true
+  when: live_network.stdout_lines != ['1', '1']
+
+- name: Create private staging and configuration directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0700'
+  loop: [/var/cache/forge, /etc/containerd]
+
+- name: Download the lab runtime baseline and the approved update
+  vars:
+    arch: "{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'amd64' }}"
+    old_digest: >-
+      {{ '656180fb5666a373d2df87331752f155953a5c95a0d6de94dd5e1db4d446c389' if arch == 'arm64'
+         else '256aa8219fa9fa05798482d72b8cb6a5e5c795947fedbbb2dc5826f58181a7fe' }}
+  ansible.builtin.get_url:
+    url: "https://github.com/containerd/containerd/releases/download/v{{ item.version }}/containerd-{{ item.version }}-linux-{{ arch }}.tar.gz"
+    dest: "/var/cache/forge/containerd-{{ item.version }}.tar.gz"
+    checksum: "sha256:{{ item.digest }}"
+    mode: '0600'
+    timeout: 120
+  register: runtime_download
+  retries: 4
+  delay: 3
+  until: runtime_download is succeeded
+  loop:
+    - {version: 2.0.10, digest: "{{ old_digest }}"}
+    - {version: "{{ kube_runtime_version }}", digest: "{{ kube_runtime_sha256 }}"}
+
+- name: Install the initial runtime only on an unprovisioned guest
+  ansible.builtin.unarchive:
+    src: /var/cache/forge/containerd-2.0.10.tar.gz
+    remote_src: true
+    dest: /usr/local
+    creates: /usr/local/bin/containerd
+
+- name: Configure systemd cgroups for the lab runtime
+  ansible.builtin.copy:
+    dest: /etc/containerd/config.toml
+    mode: '0644'
+    content: |
+      version = 3
+      [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runc.options]
+        SystemdCgroup = true
+      [plugins.'io.containerd.cri.v1.images'.pinned_images]
+        sandbox = 'registry.k8s.io/pause:3.10'
+  notify: Restart lab containerd
+
+- name: Install the runtime unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/containerd.service
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=containerd for the Kubernetes rehearsal
+      After=network.target
+      [Service]
+      ExecStart=/usr/local/bin/containerd
+      Restart=always
+      Delegate=yes
+      KillMode=process
+      [Install]
+      WantedBy=multi-user.target
+  notify: Restart lab containerd
+
+- name: Configure the CRI probe endpoint
+  ansible.builtin.copy:
+    dest: /etc/crictl.yaml
+    mode: '0644'
+    content: "runtime-endpoint: unix:///run/containerd/containerd.sock\n"
+
+- name: Apply runtime configuration before enabling kubelet
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the runtime and kubelet
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop: [containerd, kubelet]
+
+- name: Install the etcd snapshot and diagnostic clients on control-plane peers
+  when: inventory_hostname in groups.kube_control_plane
+  block:
+    - name: Stage verified etcd tools for the lab
+      vars:
+        arch: "{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'amd64' }}"
+        digest: >-
+          {{ '95bf6918623a097c0385b96f139d90248614485e781ec9bee4768dbb6c79c53f' if arch == 'arm64'
+             else 'adddda4b06718e68671ffabff2f8cee48488ba61ad82900e639d108f2148501c' }}
+      ansible.builtin.get_url:
+        url: "https://github.com/etcd-io/etcd/releases/download/v3.5.21/etcd-v3.5.21-linux-{{ arch }}.tar.gz"
+        dest: /var/cache/forge/etcd.tar.gz
+        checksum: "sha256:{{ digest }}"
+        mode: '0600'
+
+    - name: Extract only the etcd client tools
+      vars:
+        prefix: "etcd-v3.5.21-linux-{{ 'arm64' if ansible_facts.architecture == 'aarch64' else 'amd64' }}"
+      ansible.builtin.unarchive:
+        src: /var/cache/forge/etcd.tar.gz
+        dest: /usr/local/bin
+        remote_src: true
+        include: ["{{ prefix }}/etcdctl", "{{ prefix }}/etcdutl"]
+        extra_opts: [--strip-components=1]
+        creates: /usr/local/bin/etcdutl

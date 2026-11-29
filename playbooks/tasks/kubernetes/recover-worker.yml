@@ -1,0 +1,83 @@
+---
+- name: Read the coordinating peer's held window
+  ansible.builtin.slurp:
+    src: /var/lib/playbook-forge-kubernetes.hold/window.json
+  delegate_to: "{{ groups.kube_lbs[0] }}"
+  register: coordination
+
+- name: Read the worker's verified backup record
+  ansible.builtin.slurp:
+    src: "{{ hold_path }}/worker-backup.json"
+  register: worker_backup
+
+- name: Decode the original worker baseline
+  ansible.builtin.set_fact:
+    original: "{{ worker_backup.content | b64decode | from_json }}"
+
+- name: Match cluster hold, host hold and original backup
+  vars:
+    lock: "{{ coordination.content | b64decode | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - lock.host == inventory_hostname and lock.change == patch_change_id
+      - held.backup == '/var/backups/playbook-forge/' ~ lock.window
+      - original.window == lock.window
+
+- name: Require the held worker to be reachable and still cordoned
+  ansible.builtin.import_tasks: cluster.yml
+
+- name: Verify recovery is restricted to this isolated worker
+  ansible.builtin.assert:
+    that:
+      - not kube_master and kube_target.spec.unschedulable | default(false)
+      - original.runtime | length > 0
+
+- name: Inspect the protected backup before using it
+  ansible.builtin.stat:
+    path: "{{ held.backup }}/config.tar"
+    checksum_algorithm: sha256
+  register: saved
+  failed_when: saved.stat.checksum | default('') != original.sha256
+
+- name: Reserve recovery on this held worker
+  ansible.builtin.command:
+    argv: [mkdir, -m, '0700', "{{ hold_path }}/recovering"]
+  changed_when: true
+
+- name: Verify eviction before changing the held worker
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['drain', kube_node, '--ignore-daemonsets', '--timeout=180s', '--request-timeout=190s'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: eviction
+  changed_when: eviction.stdout is search('(?m)^(pod/[^ ]+ evicted|node/[^ ]+ cordoned)$')
+
+- name: Verify peer workloads are available
+  ansible.builtin.import_tasks: rollouts.yml
+
+- name: Restore the saved runtime tools if the window changed them
+  when: original.runtime_changed
+  block:
+    - name: Allocate a private restoration directory on the worker
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: forge-runtime-recovery-
+      register: stage
+
+    - name: Extract only the backed-up runtime executables
+      ansible.builtin.unarchive:
+        src: "{{ held.backup }}/config.tar"
+        remote_src: true
+        dest: "{{ stage.path }}"
+        include: "{{ kube_binaries | map('regex_replace', '^', 'usr/local/bin/') | list }}"
+        extra_opts: [--strip-components=2]
+
+    - name: Activate and verify the recorded pre-window runtime
+      ansible.builtin.include_tasks: runtime.yml
+      vars:
+        required_runtime: "{{ original.runtime }}"
+  always:
+    - name: Remove the restoration staging directory
+      ansible.builtin.file:
+        path: "{{ stage.path }}"
+        state: absent
+      when: stage.path is defined

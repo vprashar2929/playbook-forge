@@ -2,6 +2,8 @@
 
 This pilot rehearses an approved Enterprise Linux 9 **OS patch window**. The Mac runs Ansible over SSH to two dedicated Rocky Linux VMs. One hosts Redis and the other hosts a Kafka broker/controller. The playbook patches the operating system on one host at a time, verifies the running kernel and waits for that host's platform to recover.
 
+The [Kubernetes patch pilot](docs/kubernetes-pilot.md) uses the same OS patch play with dedicated control-plane and worker VMs, stacked etcd, two API load balancers and a staged containerd update.
+
 ## Run the lab
 
 Use the Mac as the control node. With Lima and `ansible-playbook` on your PATH, run these commands from the checkout. The first playbook invocation checks readiness. The second applies the approved patch window.

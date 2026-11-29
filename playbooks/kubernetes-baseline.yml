@@ -1,0 +1,57 @@
+---
+- name: Read a Kubernetes platform baseline from an explicitly selected cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    kubectl_argv:
+      - kubectl
+      - "--kubeconfig={{ pilot_kubeconfig }}"
+      - "--context={{ pilot_context }}"
+      - --request-timeout=20s
+    node_columns:
+      - 'NODE:.metadata.name'
+      - 'READY:.status.conditions[?(@.type=="Ready")].status'
+      - 'CORDONED:.spec.unschedulable'
+      - 'TAINT_KEYS:.spec.taints[*].key'
+      - 'TAINT_EFFECTS:.spec.taints[*].effect'
+      - 'KUBELET:.status.nodeInfo.kubeletVersion'
+      - 'KERNEL:.status.nodeInfo.kernelVersion'
+      - 'OS:.status.nodeInfo.osImage'
+  tasks:
+    - name: Require a kubeconfig file and a named context
+      ansible.builtin.assert:
+        that:
+          - pilot_kubeconfig is defined and pilot_kubeconfig is string and pilot_kubeconfig is abs
+          - pilot_kubeconfig is file
+          - pilot_context is defined and pilot_context is string and pilot_context | trim | length > 0
+        fail_msg: Supply pilot_kubeconfig as an absolute path and pilot_context as the intended context.
+
+    - name: Verify the Kubernetes API reports ready
+      ansible.builtin.command:
+        argv: "{{ kubectl_argv + ['get', '--raw=/readyz'] }}"
+      register: api_ready
+      changed_when: false
+      check_mode: false
+      failed_when: api_ready.rc != 0 or api_ready.stdout | trim != 'ok'
+
+    - name: Read node, system workload, and disruption budget observations
+      ansible.builtin.command:
+        argv: "{{ kubectl_argv + item }}"
+      loop:
+        - [get, nodes, "-o=custom-columns={{ node_columns | join(',') }}"]
+        - [get, 'deployments.apps,daemonsets.apps', --namespace=kube-system]
+        - [get, poddisruptionbudgets.policy, --all-namespaces]
+      loop_control:
+        label: "{{ item[1] }}"
+      register: observations
+      changed_when: false
+      check_mode: false
+
+    - name: Show the private baseline for Engineer review
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines + item.stderr_lines }}"
+      loop: "{{ observations.results }}"
+      loop_control:
+        label: "{{ item.item[1] }}"

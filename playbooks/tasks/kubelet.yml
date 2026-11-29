@@ -1,0 +1,23 @@
+---
+- name: Check the running CRI runtime and network
+  ansible.builtin.command: crictl info
+  register: cri
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: >-
+    cri.rc == 0 and
+    ((cri.stdout | from_json).status.conditions | selectattr('status', 'equalto', true) | map(attribute='type') | list)
+    is superset(['RuntimeReady', 'NetworkReady'])
+
+- name: Read the running containerd server version
+  ansible.builtin.command: crictl version
+  register: runtime
+  changed_when: false
+  failed_when: runtime.rc != 0 or runtime.stdout is not search('(?m)^RuntimeName:\s+containerd$')
+
+- name: Record the runtime and network observations
+  ansible.builtin.set_fact:
+    role_evidence:
+      runtime: "{{ (runtime.stdout_lines | select('match', '^RuntimeVersion:') | first).split()[-1] | regex_replace('^v', '') }}"
+      cri: "{{ (cri.stdout | from_json).status.conditions }}"

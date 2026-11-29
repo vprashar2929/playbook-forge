@@ -1,0 +1,19 @@
+global
+    stats socket /var/lib/haproxy/admin.sock mode 600 level admin
+
+defaults
+    mode tcp
+    timeout connect 4s
+    timeout client 1m
+    timeout server 1m
+
+frontend kubernetes
+    bind *:6443
+    default_backend apiservers
+
+backend apiservers
+    balance roundrobin
+    default-server inter 1s fall 2 rise 2
+{% for peer in groups.kube_control_plane %}
+    server {{ peer }} {{ hostvars[peer].ansible_facts.default_ipv4.address }}:6443 check
+{% endfor %}

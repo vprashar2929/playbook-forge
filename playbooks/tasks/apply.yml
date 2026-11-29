@@ -1,6 +1,11 @@
 ---
 - name: Apply the approved host window
   block:
+    - name: Reserve one Kubernetes maintenance window across the cluster
+      ansible.builtin.include_tasks: kubernetes/hold.yml
+      vars: {reserve_window: true}
+      when: patch_role == 'kubelet'
+
     - name: Take an exclusive host hold
       ansible.builtin.command:
         argv: [mkdir, -m, '0700', "{{ hold_path }}"]
@@ -37,6 +42,23 @@
     - name: Record successful archive verification
       ansible.builtin.set_fact: {backup_verified: true}
 
+    - name: Preserve the verified worker recovery inputs
+      when: patch_role == 'kubelet' and not kube_master
+      block:
+        - name: Hash the private recovery archive
+          ansible.builtin.stat:
+            path: "{{ backup_dir }}/config.tar"
+            checksum_algorithm: sha256
+          register: saved_archive
+
+        - name: Save the pre-window runtime, scope and backup digest
+          ansible.builtin.copy:
+            dest: "{{ hold_path }}/worker-backup.json"
+            mode: '0600'
+            content: >-
+              {{ {'window': window_dir | basename, 'runtime': baseline_health.runtime,
+              'runtime_changed': runtime_update, 'sha256': saved_archive.stat.checksum} | to_nice_json }}
+
     - name: Read the transaction history before installing RPMs
       ansible.builtin.command: dnf -q -C --disablerepo=* history list
       environment: {LC_ALL: C}
@@ -45,15 +67,16 @@
       when: staged_rpms | length > 0
 
     - name: Prepare the member for removal or perform approved planned failover
-      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/prepare.yml"
+      ansible.builtin.include_tasks: "{{ maintenance_dir }}/prepare.yml"
       when: patch_topology == 'cluster'
 
     - name: Stop the service and verify the shutdown
       ansible.builtin.import_tasks: stop-service.yml
+      when: patch_role != 'kubelet'
 
     - name: Verify surviving peers after the member stopped
-      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/peers_offline.yml"
-      when: patch_topology == 'cluster'
+      ansible.builtin.include_tasks: "{{ maintenance_dir }}/peers_offline.yml"
+      when: patch_topology == 'cluster' and patch_role != 'kubelet'
 
     - name: Install the verified local RPMs with all repositories disabled
       ansible.builtin.dnf:
@@ -91,6 +114,10 @@
     - name: Save transaction evidence off the host
       ansible.builtin.include_tasks: evidence.yml
       vars: {outcome: packages verified - awaiting boot and platform checks}
+
+    - name: Activate the approved Kubernetes runtime after the reviewed OS update
+      ansible.builtin.include_tasks: kubernetes/runtime.yml
+      when: patch_role == 'kubelet' and runtime_update | default(false)
 
     - name: Verify target and previous boot entries exist
       ansible.builtin.command:
@@ -151,7 +178,7 @@
       ansible.builtin.include_tasks: steady.yml
 
     - name: Verify cluster rejoin and restore intended membership
-      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/returned.yml"
+      ansible.builtin.include_tasks: "{{ maintenance_dir }}/returned.yml"
       when: patch_topology == 'cluster'
 
     - name: Verify the host needs no further reboot
@@ -160,6 +187,11 @@
 
     - name: Close the verified host window
       ansible.builtin.import_tasks: close-window.yml
+
+    - name: Release the verified Kubernetes maintenance window
+      ansible.builtin.include_tasks: kubernetes/hold.yml
+      vars: {reserve_window: false}
+      when: patch_role == 'kubelet'
   rescue:
     - name: Check whether the host hold still exists
       ansible.builtin.stat:

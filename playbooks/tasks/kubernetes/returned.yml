@@ -1,0 +1,60 @@
+---
+- name: Wait for the target to rejoin
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['wait', '--for=condition=Ready', 'node/' ~ kube_node, '--timeout=180s', '--request-timeout=190s'] }}"
+  delegate_to: "{{ kube_observer }}"
+  changed_when: false
+
+- name: Require fresh cluster and boot observations while isolated
+  ansible.builtin.import_tasks: cluster.yml
+
+- name: Verify the cordon, kernel and running container runtime from the API
+  ansible.builtin.assert:
+    that:
+      - kube_target.spec.unschedulable | default(false)
+      - kube_target.status.nodeInfo.kernelVersion == patch_kernel
+      - kube_target.status.nodeInfo.containerRuntimeVersion == 'containerd://' ~ role_evidence.runtime
+      - kube_runtime_version is undefined or role_evidence.runtime == kube_runtime_version
+
+- name: Verify recovered platform components before restoring traffic
+  ansible.builtin.import_tasks: rollouts.yml
+
+- name: Return the recovered API server to both load balancers
+  when: kube_master
+  block:
+    - name: Verify the direct API endpoints and all etcd members after reboot
+      ansible.builtin.import_tasks: control-health.yml
+
+    - name: Confirm the backend remains isolated on both peers before restoration
+      ansible.builtin.include_tasks: lb.yml
+      loop: "{{ groups.kube_lbs }}"
+      loop_control: {loop_var: lb_peer}
+      vars: {lb_state: MAINT}
+
+    - name: Restore the target to both peers and wait for actual backend health
+      ansible.builtin.include_tasks: lb.yml
+      loop: "{{ groups.kube_lbs }}"
+      loop_control: {loop_var: lb_peer}
+      vars: {lb_action: ready, lb_state: UP}
+
+- name: Restore scheduling on the verified target
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['uncordon', kube_node] }}"
+  delegate_to: "{{ kube_observer }}"
+  changed_when: true
+
+- name: Confirm scheduling was restored
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'node', kube_node, '-o', 'json'] }}"
+  register: returned
+  delegate_to: "{{ kube_observer }}"
+  changed_when: false
+  failed_when: returned.rc != 0 or (returned.stdout | from_json).spec.unschedulable | default(false)
+
+- name: Record the verified return to service
+  ansible.builtin.set_fact:
+    post_health: >-
+      {{ role_evidence | combine({'node': kube_node, 'schedulable': true, 'boot_id': kube_target.status.nodeInfo.bootID,
+      'api_ready': api.stdout, 'etcd': etcd_health.stdout | from_json if kube_master else none,
+      'snapshot': snapshot.stdout | from_json if kube_master else none,
+      'load_balancers': kube_backends | default({})}) }}

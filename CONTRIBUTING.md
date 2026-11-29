@@ -35,6 +35,8 @@ This installs the pinned development tools outside the checkout, runs the [Ansib
 | Makefile target | Preview the changed recipe, then run the target. For example, use `make -n ready` followed by `make ready` against the disposable lab. |
 | Provisioning | Run `make lab` on a fresh lab, then run it again. Redis should answer `PING` on its VM and Kafka should list the `forge-pilot` topic on its own VM. |
 | Patching | Run `make ready`, then `make patch` twice. Check the running kernel and service on each guest. The second apply should report both hosts already current and healthy. |
+| Kubernetes lab setup | On one disposable worker, add a comment to `/etc/containerd/config.toml` and record `systemctl show containerd -p MainPID`. Run `make kube-lab` and verify that the configuration is restored and the PID changes. Run it again and verify that the PID stays the same and all guests report zero changes. |
+| Kubernetes patching | Start the [Kubernetes VM lab](docs/kubernetes-pilot.md). Run readiness, apply and repeat apply on one worker and one control-plane follower. Verify a blocked eviction leaves the node held and prevents the next window. |
 | Failure reporting or recovery | On a fresh lab, run `make rollback-drill` **before the first successful patch**. Compare the failed Redis report with the recovery report and check that Kafka kept its original boot ID. |
 
 The [lab runbook](README.md#run-the-lab) covers Mac setup and the direct Ansible commands. The [recovery procedure](README.md#rehearse-recovery) explains when to archive the hold and retry.

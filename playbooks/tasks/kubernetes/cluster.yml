@@ -1,0 +1,46 @@
+---
+- name: Verify the load-balanced API is ready
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', '--raw=/readyz'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: api
+  changed_when: false
+  failed_when: api.rc != 0 or api.stdout | trim != 'ok'
+
+- name: Wait for kubelet to publish this boot before evaluating recovery
+  ansible.builtin.command:
+    argv: >-
+      {{ kube_cli + ['wait', 'node/' ~ kube_node, '--for=jsonpath={.status.nodeInfo.bootID}=' ~ final_boot.stdout,
+         '--timeout=120s', '--request-timeout=130s'] }}
+  delegate_to: "{{ kube_observer }}"
+  changed_when: false
+  when: final_boot.stdout is defined
+
+- name: Read cluster membership through the surviving peer
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'nodes', '-o', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: nodes
+  changed_when: false
+
+- name: Match API membership to the inventory and require every node Ready
+  vars:
+    members: "{{ (nodes.stdout | from_json)['items'] }}"
+    control_planes: "{{ members | selectattr('metadata.labels', 'contains', 'node-role.kubernetes.io/control-plane') | map(attribute='metadata.name') }}"
+  ansible.builtin.assert:
+    that:
+      - control_planes | sort == groups.kube_control_plane | map('extract', hostvars, 'kube_node') | sort
+      - members | map(attribute='metadata.name') | sort == groups.kubelet | map('extract', hostvars, 'kube_node') | sort
+      - >-
+        members | map(attribute='status.conditions') | flatten | selectattr('type', 'equalto', 'Ready')
+        | selectattr('status', 'equalto', 'True') | length == members | length
+
+- name: Identify the selected node in the cluster
+  ansible.builtin.set_fact:
+    kube_target: "{{ (nodes.stdout | from_json)['items'] | selectattr('metadata.name', 'equalto', kube_node) | first }}"
+
+- name: Verify the live node address and boot identity
+  ansible.builtin.assert:
+    that:
+      - expected_ip in (kube_target.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address'))
+      - kube_target.status.nodeInfo.bootID == (final_boot.stdout | default(initial_boot.stdout))

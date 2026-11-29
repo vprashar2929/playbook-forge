@@ -1,0 +1,14 @@
+---
+- name: Read fresh node and API observations
+  ansible.builtin.import_tasks: cluster.yml
+
+- name: Verify original kernel, runtime and scheduling isolation
+  ansible.builtin.assert:
+    that:
+      - role_evidence.runtime == original.runtime
+      - kube_target.status.nodeInfo.containerRuntimeVersion == 'containerd://' ~ original.runtime
+      - kube_target.status.nodeInfo.kernelVersion == held.before
+      - kube_target.spec.unschedulable | default(false)
+
+- name: Verify required workloads
+  ansible.builtin.import_tasks: rollouts.yml

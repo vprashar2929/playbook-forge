@@ -1,0 +1,59 @@
+---
+- name: Check the direct API readiness of each control plane
+  vars:
+    peer_ip: "{{ item.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address') | first }}"
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['--server=https://' ~ peer_ip ~ ':6443', 'get', '--raw=/readyz'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: direct_api
+  until: direct_api.rc == 0 and direct_api.stdout | trim == 'ok'
+  retries: 12
+  delay: 5
+  changed_when: false
+  loop: "{{ (nodes.stdout | from_json)['items'] }}"
+  loop_control: {label: "{{ item.metadata.name }}"}
+  when: "'node-role.kubernetes.io/control-plane' in item.metadata.labels"
+
+- name: Check etcd can commit proposals on all expected endpoints
+  ansible.builtin.command:
+    argv: "{{ [kube_etcdctl | default('/usr/local/bin/etcdctl')] + kube_etcd_args + ['endpoint', 'health', '--cluster', '-w', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: etcd_health
+  changed_when: false
+  failed_when: >-
+    etcd_health.rc != 0 or (etcd_health.stdout | from_json | selectattr('health', 'equalto', true) | length) != groups.kube_control_plane | length
+
+- name: Read live etcd membership and leadership
+  ansible.builtin.command:
+    argv: "{{ [kube_etcdctl | default('/usr/local/bin/etcdctl')] + kube_etcd_args + ['endpoint', 'status', '--cluster', '-w', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: etcd_status
+  changed_when: false
+
+- name: Require one elected leader and the expected stacked voting members
+  vars:
+    statuses: "{{ etcd_status.stdout | from_json | map(attribute='Status') | list }}"
+  ansible.builtin.assert:
+    that:
+      - statuses | length == groups.kube_control_plane | length
+      - statuses | map(attribute='leader') | unique | length == 1
+      - statuses[0].leader in statuses | map(attribute='header.member_id')
+      - statuses | selectattr('isLearner', 'defined') | selectattr('isLearner') | list | length == 0
+      - statuses | selectattr('errors', 'defined') | selectattr('errors') | list | length == 0
+
+- name: Check this control plane's required component pods
+  vars:
+    matches: "{{ (component.stdout | from_json)['items'] }}"
+  ansible.builtin.command:
+    argv: >-
+      {{ kube_cli + ['get', 'pods', '-n', 'kube-system', '--field-selector=spec.nodeName=' ~ kube_node,
+         '-l', 'component=' ~ item, '-o', 'json'] }}
+  delegate_to: "{{ kube_observer }}"
+  register: component
+  until: >-
+    component.rc == 0 and matches | length == 1 and
+    matches[0].status.conditions | selectattr('type', 'equalto', 'Ready') | selectattr('status', 'equalto', 'True') | length == 1
+  retries: 12
+  delay: 5
+  changed_when: false
+  loop: "{{ kube_control_components }}"

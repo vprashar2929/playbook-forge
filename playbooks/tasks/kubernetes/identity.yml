@@ -1,0 +1,23 @@
+---
+- name: Match the node to one role and the dedicated API peer group
+  ansible.builtin.assert:
+    that:
+      - patch_topology == 'cluster'
+      - ansible_play_hosts_all | length == 1
+      - group_names | intersect(['kube_workers', 'kube_control_plane']) | length == 1
+      - groups.kube_lbs | unique | length == 2
+      - groups.kube_control_plane | length >= 3
+      - groups.kube_control_plane | length % 2 == 1
+      - groups.kube_workers | length >= 2
+      - groups.kube_lbs | intersect(groups.kubelet) | length == 0
+      - kube_node is match('^[a-z0-9][a-z0-9.-]*$')
+      - kube_context | length > 0 and kube_config is abs
+      - kube_rollouts | length > 0
+    fail_msg: Select one worker or control-plane node with --limit and supply the complete peer inventory.
+
+- name: Select a surviving administration peer for API and etcd checks
+  ansible.builtin.set_fact:
+    kube_observer: "{{ groups.kube_control_plane | reject('equalto', inventory_hostname) | first }}"
+    kube_cli: [kubectl, "--kubeconfig={{ kube_config }}", "--context={{ kube_context }}", --request-timeout=20s]
+    kube_master: "{{ inventory_hostname in groups.kube_control_plane }}"
+    kube_binaries: [containerd, containerd-shim-runc-v2, containerd-stress, ctr]

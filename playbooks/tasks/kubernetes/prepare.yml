@@ -1,0 +1,117 @@
+---
+- name: Repeat live membership and scheduling checks under the cluster hold
+  ansible.builtin.import_tasks: cluster.yml
+
+- name: Require the original scheduling state to remain unchanged
+  ansible.builtin.assert:
+    that: not kube_target.spec.unschedulable | default(false)
+
+- name: Protect quorum and isolate the selected API backend
+  when: kube_master
+  vars:
+    snapshot_path: "/var/lib/forge-{{ window_dir | basename }}.db"
+  block:
+    - name: Recheck the live etcd membership and individual API servers
+      ansible.builtin.import_tasks: control-health.yml
+
+    - name: Confirm the target is still a follower immediately before isolation
+      ansible.builtin.import_tasks: follower.yml
+
+    - name: Save a fresh etcd snapshot on the surviving administration peer
+      ansible.builtin.command:
+        argv: "{{ [kube_etcdctl | default('/usr/local/bin/etcdctl')] + kube_etcd_args + ['snapshot', 'save', snapshot_path] }}"
+      delegate_to: "{{ kube_observer }}"
+      changed_when: true
+
+    - name: Restrict access to the snapshot
+      ansible.builtin.file:
+        path: "{{ snapshot_path }}"
+        mode: '0600'
+      delegate_to: "{{ kube_observer }}"
+
+    - name: Verify the saved snapshot contains a revision, keys and a hash
+      ansible.builtin.command:
+        argv: ["{{ kube_etcdutl | default('/usr/local/bin/etcdutl') }}", snapshot, status, "{{ snapshot_path }}", -w, json]
+      delegate_to: "{{ kube_observer }}"
+      register: snapshot
+      changed_when: false
+      failed_when: >-
+        snapshot.rc != 0 or (snapshot.stdout | from_json).revision | int <= 0
+        or (snapshot.stdout | from_json).totalKey | int <= 0 or (snapshot.stdout | from_json).hash | int == 0
+
+    - name: Record the verified recovery snapshot location and status
+      ansible.builtin.copy:
+        dest: "{{ window_dir }}/etcd-snapshot.json"
+        content: "{{ {'observer': kube_observer, 'path': snapshot_path, 'status': snapshot.stdout | from_json} | to_nice_json }}"
+        mode: '0600'
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Recheck both peers under the hold before taking the backend out of service
+      ansible.builtin.include_tasks: lb.yml
+      loop: "{{ groups.kube_lbs }}"
+      loop_control: {loop_var: lb_peer}
+      vars: {lb_state: UP}
+
+    - name: Put only the target backend in maintenance on both peers
+      ansible.builtin.include_tasks: lb.yml
+      loop: "{{ groups.kube_lbs }}"
+      loop_control: {loop_var: lb_peer}
+      vars: {lb_action: maint, lb_state: MAINT}
+
+- name: Cordon the target before rechecking the pods it hosts
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['cordon', kube_node] }}"
+  delegate_to: "{{ kube_observer }}"
+  changed_when: true
+
+- name: Recheck pod identity and storage after cordoning
+  ansible.builtin.import_tasks: workloads.yml
+
+- name: Evict pods with individually approved disposable volumes
+  ansible.builtin.include_tasks: evict-reviewed.yml
+  loop: "{{ (scheduled.stdout | from_json)['items'] }}"
+  loop_control:
+    loop_var: pod
+    label: "{{ pod.metadata.namespace }}/{{ pod.metadata.name }}"
+  when:
+    - pod.metadata.uid in kube_disposable_volumes | default({})
+    - pod.spec.volumes | default([]) | selectattr('emptyDir', 'defined') | length > 0
+    - "'DaemonSet' not in (pod.metadata.ownerReferences | default([]) | map(attribute='kind'))"
+    - "'kubernetes.io/config.mirror' not in pod.metadata.annotations | default({})"
+
+- name: Drain the remaining pods through the eviction API
+  ansible.builtin.command:
+    argv: >-
+      {{ kube_cli + ['drain', kube_node, '--ignore-daemonsets', '--timeout=' ~ (kube_drain_timeout_seconds | default(180)) ~ 's',
+      '--request-timeout=' ~ ((kube_drain_timeout_seconds | default(180) | int) + 10) ~ 's'] }}
+  delegate_to: "{{ kube_observer }}"
+  register: eviction
+  changed_when: eviction.stdout is search('(?m)^(pod/[^ ]+ evicted|node/[^ ]+ cordoned)$')
+  failed_when: false
+
+- name: Record eviction results including any disruption-budget rejection
+  ansible.builtin.copy:
+    dest: "{{ window_dir }}/drain.txt"
+    content: "{{ eviction.stdout }}\n{{ eviction.stderr }}\nexit={{ eviction.rc }}\n"
+    mode: '0600'
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Require the entire drain to finish before touching packages or runtime
+  ansible.builtin.assert:
+    that: eviction.rc == 0
+    fail_msg: "The drain did not complete. Review {{ window_dir }}/drain.txt and keep the node held."
+
+- name: Verify the load-balanced API is still serving after the drain
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', '--raw=/readyz'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: surviving_api
+  changed_when: false
+  failed_when: surviving_api.rc != 0 or surviving_api.stdout | trim != 'ok'
+
+- name: Require core workloads to recover on remaining capacity before patching
+  ansible.builtin.import_tasks: rollouts.yml
