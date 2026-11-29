@@ -84,4 +84,4 @@ For a consolidated `summary.json`, Ansible log, checksums and a checkout-wide lo
 
 The [patch playbook](playbooks/patch.yml), [package verification tasks](playbooks/tasks/packages.yml) and [host maintenance tasks](playbooks/tasks/apply.yml) define the workflow for both entry points.
 
-Before opening a pull request, run `make check` from the checkout. It installs the pinned development tools, runs the [Ansible Lint production profile](https://docs.ansible.com/projects/lint/profiles/#production) and exercises inventory selection, kernel mismatch reporting and hold release locally. Pull requests run the same checks on GitHub. The checks run on the controller with jq and the Ansible development environment. For patch workflow changes, include the lab scenarios you ran and their outcomes in the pull request. Keep host evidence and private inventory on the control node.
+To contribute, start with [CONTRIBUTING.md](CONTRIBUTING.md) for local checks, lab scenarios, and pull requests. Coding agents can find the relevant playbooks and project conventions in [AGENTS.md](AGENTS.md).
