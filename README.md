@@ -4,6 +4,16 @@ This pilot rehearses an approved Enterprise Linux 9 **OS patch window**. The Mac
 
 The [Kubernetes patch pilot](docs/kubernetes-pilot.md) uses the same OS patch play with dedicated control-plane and worker VMs, stacked etcd, two API load balancers and a staged containerd update.
 
+## Patch architecture
+
+The Engineer selects the approved hosts from a private inventory. The default run checks readiness and records the package plan. With `patch_apply=true`, Ansible patches one host at a time and checks its platform before advancing. A host that is already current and healthy skips maintenance. The Kubernetes pilot accepts one node per invocation.
+
+![Ansible patch workflow from host selection and readiness through patching, platform verification, and recovery after a failed check.](docs/assets/ansible-patching-architecture.png)
+
+If a check fails during maintenance, the selected rollout stops for the Engineer. The control node keeps the run evidence under `.run/`. The target host keeps its maintenance hold, and the first HAProxy peer in the Kubernetes inventory holds the cluster-wide lock. On success, Ansible saves verified evidence before releasing the holds.
+
+To update the diagram, open the [editable Excalidraw source](docs/assets/ansible-patching-architecture.excalidraw), export the PNG alongside it, and commit both files together.
+
 ## Run the lab
 
 Use the Mac as the control node. With Lima and `ansible-playbook` on your PATH, run these commands from the checkout. The first playbook invocation checks readiness. The second applies the approved patch window.
