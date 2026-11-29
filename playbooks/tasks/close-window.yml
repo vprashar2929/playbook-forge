@@ -1,0 +1,15 @@
+---
+- name: Save verified results before releasing the hold
+  ansible.builtin.include_tasks: evidence.yml
+  vars:
+    outcome: verified - hold release unconfirmed
+
+- name: Release the verified host hold
+  ansible.builtin.file:
+    path: "{{ hold_path }}"
+    state: absent
+
+- name: Record the completed window
+  ansible.builtin.include_tasks: evidence.yml
+  vars:
+    outcome: patched and verified

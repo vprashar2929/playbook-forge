@@ -1,0 +1,42 @@
+#!/bin/sh
+# Supply a private log, a checkout lock and a report around one Ansible invocation.
+set -eu
+umask 077
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+play='patch'
+if [ "${1:-}" = --recover ]; then play=recover; shift; fi
+command -v jq >/dev/null || { echo 'Install jq on the control node to write the window report.' >&2; exit 1; }
+mkdir -p "$root/.run"
+lock=$root/.run/os-window.lock.d
+if ! mkdir "$lock"; then
+    echo "Window lock exists at $lock. Reconcile the active or interrupted run before retrying." >&2
+    exit 1
+fi
+trap 'rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+
+FORGE_WINDOW=$(mktemp -d "$root/.run/window-XXXXXXXX")
+export FORGE_WINDOW ANSIBLE_LOG_PATH="$FORGE_WINDOW/ansible.log" ANSIBLE_NOCOLOR=1
+echo "Window evidence: $FORGE_WINDOW"
+status=0
+ansible-playbook "$root/playbooks/$play.yml" "$@" || status=$?
+
+cd "$FORGE_WINDOW"
+if [ ! -s targets.json ]; then
+    echo 'No patch targets were recorded. Check the inventory, limit and Ansible log.' >&2
+    echo '[]' > targets.json
+fi
+set -- host-*.json
+[ -f "$1" ] || set -- /dev/null
+jq -s --slurpfile targets targets.json '
+    INDEX(.[]; .host) as $records | $targets[0] |
+    if (($records | keys) - . | length) > 0 then error("Unexpected host record") else
+      map(. as $host | ($records[$host] // {host: $host, outcome: "unverified"}) |
+        if (.outcome | startswith("in progress") or startswith("packages verified")) then
+          .last_step = .outcome | .outcome = "unverified"
+        else . end)
+    end' "$@" > summary.json
+if command -v sha256sum >/dev/null; then sha256sum ./* > .checksums; else shasum -a 256 ./* > .checksums; fi
+mv .checksums SHA256SUMS
+[ "$status" -eq 0 ] || exit "$status"
+jq -e 'length > 0 and all(.[]; .outcome != "unverified" and .outcome != "verified - hold release unconfirmed")' summary.json >/dev/null
