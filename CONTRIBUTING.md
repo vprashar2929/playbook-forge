@@ -32,6 +32,7 @@ This installs the pinned development tools outside the checkout, runs the [Ansib
 | Change | What to check |
 | --- | --- |
 | Documentation | Check the referenced paths and follow any setup or operator steps you changed. |
+| Architecture diagram | Compare the changed steps with the playbooks. Follow the [diagram update instructions](README.md#patch-architecture), then open the README preview and check that the labels and arrows are readable. |
 | Makefile target | Preview the changed recipe, then run the target. For example, use `make -n ready` followed by `make ready` against the disposable lab. |
 | Provisioning | Run `make lab` on a fresh lab, then run it again. Redis should answer `PING` on its VM and Kafka should list the `forge-pilot` topic on its own VM. |
 | Patching | Run `make ready`, then `make patch` twice. Check the running kernel and service on each guest. The second apply should report both hosts already current and healthy. |
