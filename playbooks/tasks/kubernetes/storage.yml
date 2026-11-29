@@ -1,0 +1,31 @@
+---
+- name: Require a controller and portable pod storage
+  ansible.builtin.assert:
+    that:
+      - pod.metadata.ownerReferences | default([]) | selectattr('controller', 'defined') | selectattr('controller') | length > 0
+      - pod.spec.volumes | default([]) | selectattr('hostPath', 'defined') | length == 0
+      - >-
+        pod.spec.volumes | default([]) | selectattr('emptyDir', 'defined') | map(attribute='name')
+        | difference((kube_disposable_volumes | default({})).get(pod.metadata.uid, [])) | length == 0
+    fail_msg: "Review controller ownership or node-local data on {{ pod.metadata.namespace }}/{{ pod.metadata.name }} before eviction."
+
+- name: Resolve persistent claims used by this pod
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'pvc', item.persistentVolumeClaim.claimName, '-n', pod.metadata.namespace, '-o', 'jsonpath={.spec.volumeName}'] }}"
+  delegate_to: "{{ kube_observer }}"
+  loop: "{{ pod.spec.volumes | default([]) | selectattr('persistentVolumeClaim', 'defined') }}"
+  register: claims
+  changed_when: false
+  failed_when: claims.rc != 0 or claims.stdout | trim | length == 0
+
+- name: Require a portable backing volume without node affinity
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'pv', item.stdout, '-o', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  loop: "{{ claims.results }}"
+  loop_control: {label: "{{ item.stdout }}"}
+  register: volume
+  changed_when: false
+  failed_when: >-
+    volume.rc != 0 or (volume.stdout | from_json).spec.keys()
+    | intersect(['local', 'hostPath', 'nodeAffinity']) | length > 0

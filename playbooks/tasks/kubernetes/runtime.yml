@@ -1,0 +1,27 @@
+---
+- name: Stop kubelet and containerd on the drained target
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: stopped
+  loop: [kubelet, containerd]
+
+- name: Replace the four backed-up runtime tools atomically per file
+  ansible.builtin.copy:
+    remote_src: true
+    src: "{{ stage.path }}/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    mode: '0755'
+  loop: "{{ kube_binaries }}"
+
+- name: Start containerd and kubelet
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    state: started
+  loop: [containerd, kubelet]
+
+- name: Verify the running runtime and network before boot selection
+  ansible.builtin.include_tasks: ../kubelet.yml
+
+- name: Require the approved server version
+  ansible.builtin.assert:
+    that: role_evidence.runtime == required_runtime | default(kube_runtime_version)

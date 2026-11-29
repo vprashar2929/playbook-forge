@@ -1,0 +1,44 @@
+---
+expected_hostname: "{{ inventory_hostname }}"
+# Lima's user-v2 network assigns a stable guest address by DHCP.
+expected_ip: "{{ ansible_facts.default_ipv4.address }}"
+patch_role: kubelet
+patch_topology: cluster
+patch_change_id: lab-kubernetes-pilot
+recovery_reference: Retained kernel and runtime backup on the target, verified etcd snapshot on the observing peer
+kernel_build: 5.14.0-741.27.1.el9_9
+kernel_packages: [kernel, kernel-core, kernel-modules, kernel-modules-core]
+patch_targets_nevra: "{{ kernel_packages | map('regex_replace', '$', '-' ~ kernel_build ~ '.' ~ ansible_facts.architecture) | list }}"
+patch_kernel: "{{ kernel_build }}.{{ ansible_facts.architecture }}"
+patch_repos: [forge-lab]
+patch_advisories: ['FORGE-2026:0001']
+patch_health_interval: 3
+config_paths:
+  - /etc/kubernetes
+  - /etc/containerd
+  - /usr/local/bin/containerd
+  - /usr/local/bin/ctr
+  - /usr/local/bin/containerd-shim-runc-v2
+  - /usr/local/bin/containerd-stress
+kube_node: "{{ inventory_hostname }}"
+kube_context: kubernetes-admin@kubernetes
+kube_config: /etc/kubernetes/admin.conf
+kube_backend: apiservers
+kube_backend_server: "{{ inventory_hostname }}"
+kube_lb_socket: /var/lib/haproxy/admin.sock
+kube_etcd_args:
+  - --endpoints=https://127.0.0.1:2379
+  - --cacert=/etc/kubernetes/pki/etcd/ca.crt
+  - --cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt
+  - --key=/etc/kubernetes/pki/etcd/healthcheck-client.key
+kube_runtime_version: 2.0.12
+kube_runtime_archive: /var/cache/forge/containerd-2.0.12.tar.gz
+kube_runtime_sha256: >-
+  {{ '33cfe3a7eca4e3cd559417c3009d027b47909f25fd28dc069fbcf190fdb901a9' if ansible_facts.architecture == 'aarch64'
+     else 'd30b9ac38287bf581a79bd8ab874e385047fb7583d2d7357ceeb4d2492842ca9' }}
+kube_control_components: [kube-apiserver, kube-controller-manager, kube-scheduler]
+kube_rollouts:
+  - [kube-system, deployment/coredns]
+  - [kube-system, daemonset/kube-proxy]
+  - [kube-flannel, daemonset/kube-flannel-ds]
+  - [default, deployment/forge-pilot]

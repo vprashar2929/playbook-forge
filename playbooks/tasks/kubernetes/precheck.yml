@@ -1,0 +1,75 @@
+---
+- name: Check for an unresolved cluster maintenance hold
+  ansible.builtin.stat:
+    path: /var/lib/playbook-forge-kubernetes.hold
+  delegate_to: "{{ groups.kube_lbs[0] }}"
+  register: cluster_hold
+
+- name: Require the previous cluster maintenance to be reconciled
+  ansible.builtin.assert:
+    that: not cluster_hold.stat.exists
+
+- name: Check cluster health and confirm the target identity
+  ansible.builtin.import_tasks: cluster.yml
+
+- name: Require a schedulable node before taking ownership of its cordon
+  ansible.builtin.assert:
+    that: not kube_target.spec.unschedulable | default(false)
+
+- name: Inspect the pods, backing storage and disruption budgets for this window
+  ansible.builtin.import_tasks: workloads.yml
+
+- name: Check the required platform rollouts before mutation
+  ansible.builtin.import_tasks: rollouts.yml
+
+- name: Decide whether this window includes a runtime change
+  ansible.builtin.set_fact:
+    runtime_update: "{{ kube_runtime_version is defined and role_evidence.runtime != kube_runtime_version }}"
+
+- name: Verify the staged runtime inputs before disruption
+  when: runtime_update
+  block:
+    - name: Validate the approved in-place binary layout and backup scope
+      ansible.builtin.assert:
+        that:
+          - kube_runtime_version is version(role_evidence.runtime, '>')
+          - kube_runtime_archive is abs and kube_runtime_sha256 is match('^[0-9a-f]{64}$')
+          - kube_binaries | map('regex_replace', '^', '/usr/local/bin/') | difference(config_paths) | length == 0
+
+    - name: Read the service executable from the running process
+      ansible.builtin.systemd_service:
+        name: containerd
+      register: runtime_pid
+
+    - name: Require the service to run the reviewed binary
+      ansible.builtin.command:
+        argv: [readlink, "/proc/{{ runtime_pid.status.MainPID }}/exe"]
+      register: executable
+      changed_when: false
+      failed_when: executable.stdout != '/usr/local/bin/containerd'
+
+    - name: Verify the supplied offline archive against the window digest
+      ansible.builtin.stat:
+        path: "{{ kube_runtime_archive }}"
+        checksum_algorithm: sha256
+      register: archive
+      failed_when: archive.stat.checksum | default('') != kube_runtime_sha256
+
+- name: Verify API load balancers and etcd before control-plane maintenance
+  when: kube_master
+  block:
+    - name: Inspect the etcd members and API endpoints
+      ansible.builtin.import_tasks: control-health.yml
+
+    - name: Verify all API backends are up on both peers
+      ansible.builtin.include_tasks: lb.yml
+      loop: "{{ groups.kube_lbs }}"
+      loop_control: {loop_var: lb_peer}
+      vars: {lb_state: UP}
+
+- name: Preserve the verified cluster observations alongside the host baseline
+  ansible.builtin.set_fact:
+    baseline_health: >-
+      {{ baseline_health | combine({'node': kube_node, 'boot_id': kube_target.status.nodeInfo.bootID,
+      'schedulable': true, 'api_ready': api.stdout, 'ready_nodes': (nodes.stdout | from_json)['items'] | length,
+      'etcd': etcd_health.stdout | from_json if kube_master else none, 'load_balancers': kube_backends | default({})}) }}

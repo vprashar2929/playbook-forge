@@ -1,0 +1,31 @@
+---
+- name: Copy the approved archive into this private window
+  ansible.builtin.copy:
+    src: "{{ kube_runtime_archive }}"
+    dest: "{{ stage.path }}/runtime.tar.gz"
+    remote_src: true
+    mode: '0600'
+  changed_when: false
+
+- name: Verify the staged artifact before extraction
+  ansible.builtin.stat:
+    path: "{{ stage.path }}/runtime.tar.gz"
+    checksum_algorithm: sha256
+  register: staged_archive
+  failed_when: staged_archive.stat.checksum != kube_runtime_sha256
+
+- name: Extract only the reviewed runtime tools
+  ansible.builtin.unarchive:
+    src: "{{ stage.path }}/runtime.tar.gz"
+    remote_src: true
+    dest: "{{ stage.path }}"
+    include: "{{ kube_binaries | map('regex_replace', '^', 'bin/') | list }}"
+  changed_when: false
+
+- name: Check the staged binary version and architecture before drain
+  ansible.builtin.command:
+    argv: ["{{ stage.path }}/bin/containerd", --version]
+  register: staged_runtime
+  changed_when: false
+  failed_when: >-
+    staged_runtime.rc != 0 or kube_runtime_version not in (staged_runtime.stdout.split() | map('regex_replace', '^v', '') | list)

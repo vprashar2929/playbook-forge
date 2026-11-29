@@ -44,3 +44,22 @@ rollback-drill:
 
 stop:
 	@set -e; for vm in $(INSTANCES); do limactl stop "$$vm"; done
+
+KUBE_VMS := forge-cp1 forge-cp2 forge-cp3 forge-w1 forge-w2 forge-lb1 forge-lb2
+KUBE_LAB := -i inventories/kube-lab/hosts.yml
+
+.PHONY: kube-lab kube-stop
+ifeq ($(shell command -v ansible-playbook),)
+kube-lab: tools
+endif
+
+kube-lab:
+	@set -e; for vm in $(KUBE_VMS); do \
+		if limactl list --format '{{.Name}}' | grep -Fxq "$$vm"; then limactl start -y "$$vm"; \
+		else case "$$vm" in forge-cp*) memory=2.25;; forge-w*) memory=1.5;; forge-lb*) memory=1;; esac; \
+			limactl start -y --name="$$vm" --network=lima:user-v2 --memory="$$memory" ./lab/lima.yaml; fi; \
+	done
+	$(PLAY) $(KUBE_LAB) lab/kubernetes/setup.yml
+
+kube-stop:
+	@set -e; for vm in $(KUBE_VMS); do limactl stop "$$vm"; done

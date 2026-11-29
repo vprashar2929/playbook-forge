@@ -98,7 +98,7 @@
       vars: {snapshot_phase: before}
 
     - name: Verify peer capacity, replication and maintenance order
-      ansible.builtin.include_tasks: "{{ inventory_dir }}/maintenance/{{ patch_role }}/precheck.yml"
+      ansible.builtin.include_tasks: "{{ maintenance_dir }}/precheck.yml"
       when: patch_topology == 'cluster'
 
     - name: Create a private staging directory for this window
@@ -113,9 +113,17 @@
         - name: Resolve and verify the advisory RPMs
           ansible.builtin.import_tasks: tasks/packages.yml
 
+        - name: Stage the approved Kubernetes runtime before the maintenance window
+          ansible.builtin.include_tasks: tasks/kubernetes/stage-runtime.yml
+          when: patch_role == 'kubelet' and runtime_update | default(false)
+
         - name: Decide whether maintenance is needed
           ansible.builtin.set_fact:
-            needs_window: "{{ staged_rpms | length > 0 or prior_kernel != patch_kernel or reboot_hint.rc == 1 }}"
+            needs_window: "{{ staged_rpms | length > 0 or prior_kernel != patch_kernel or reboot_hint.rc == 1 or runtime_update | default(false) }}"
+
+        - name: Require a follower before reserving a disruptive control-plane window
+          ansible.builtin.include_tasks: tasks/kubernetes/follower.yml
+          when: patch_role == 'kubelet' and kube_master and needs_window
 
         - name: Record the starting state and package plan
           ansible.builtin.include_tasks: tasks/evidence.yml

@@ -2,7 +2,7 @@
 
 This pilot rehearses an approved Enterprise Linux 9 **OS patch window**. The Mac runs Ansible over SSH to two dedicated Rocky Linux VMs. One hosts Redis and the other hosts a Kafka broker/controller. The playbook patches the operating system on one host at a time, verifies the running kernel and waits for that host's platform to recover.
 
-For on-premises Google Distributed Cloud (Anthos), start with the [Kubernetes worker pilot](docs/kubernetes-pilot.md). Its first play reads the Test cluster baseline through the Kubernetes API.
+The [Kubernetes patch pilot](docs/kubernetes-pilot.md) uses the same OS patch play with dedicated control-plane and worker VMs, stacked etcd, two API load balancers and a staged containerd update.
 
 ## Run the lab
 

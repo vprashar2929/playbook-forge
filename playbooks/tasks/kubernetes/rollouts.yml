@@ -1,0 +1,7 @@
+---
+- name: Wait for the required platform workloads to recover
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['rollout', 'status', item[1], '-n', item[0], '--timeout=120s', '--request-timeout=130s'] }}"
+  delegate_to: "{{ kube_observer }}"
+  loop: "{{ kube_rollouts }}"
+  changed_when: false

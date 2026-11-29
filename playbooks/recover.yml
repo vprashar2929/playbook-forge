@@ -13,11 +13,11 @@
     - name: Verify the change scope
       ansible.builtin.import_tasks: tasks/identity.yml
 
-    - name: Require explicit approval and the tested single-node recovery topology
+    - name: Require explicit approval for a supported recovery topology
       ansible.builtin.assert:
         that:
           - kernel_recovery_approved | default(false) | bool
-          - patch_topology == 'single_node'
+          - patch_topology == 'single_node' or (patch_role == 'kubelet' and inventory_hostname in groups.kube_workers)
 
     - name: Read the held change
       ansible.builtin.slurp:
@@ -39,6 +39,10 @@
       ansible.builtin.command:
         argv: [grubby, "--info=/boot/vmlinuz-{{ held.before }}"]
       changed_when: false
+
+    - name: Verify Kubernetes isolation and restore the original worker runtime
+      ansible.builtin.include_tasks: tasks/kubernetes/recover-worker.yml
+      when: patch_role == 'kubelet'
 
     - name: Select the known previous kernel
       ansible.builtin.command:
@@ -62,6 +66,10 @@
 
     - name: Verify service recovery
       ansible.builtin.include_tasks: tasks/steady.yml
+
+    - name: Verify the recovered worker through the cluster before handing back
+      ansible.builtin.include_tasks: tasks/kubernetes/recovery-health.yml
+      when: patch_role == 'kubelet'
 
     - name: Record recovery and keep the hold for review
       ansible.builtin.include_tasks: tasks/evidence.yml

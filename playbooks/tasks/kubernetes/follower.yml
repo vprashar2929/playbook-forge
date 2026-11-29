@@ -1,0 +1,8 @@
+---
+- name: Select a follower for this control-plane window
+  vars:
+    target_endpoint: "https://{{ expected_ip }}:2379"
+    member: "{{ (etcd_status.stdout | from_json | selectattr('Endpoint', 'equalto', target_endpoint) | first).Status }}"
+  ansible.builtin.assert:
+    that: member.header.member_id != member.leader
+    fail_msg: Select a healthy follower or have the Engineer transfer leadership and recheck before maintenance.

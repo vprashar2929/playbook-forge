@@ -1,6 +1,6 @@
 # Working on playbook-forge
 
-An Engineer runs `ansible-playbook` from the Mac to patch Enterprise Linux 9 hosts. The pilot has two dedicated Rocky Linux guests, one for Redis and one for Kafka. Keep the same patch play usable with a private Dev/Test inventory.
+An Engineer runs `ansible-playbook` from the Mac to patch Enterprise Linux 9 hosts. The service lab has dedicated Redis and Kafka guests. The [Kubernetes lab](docs/kubernetes-pilot.md) uses dedicated control-plane, worker and HAProxy guests. Keep the same patch play usable with a private Dev/Test inventory.
 
 ## From a change to a pull request
 
