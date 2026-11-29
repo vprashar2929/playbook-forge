@@ -2,6 +2,14 @@
 
 An Engineer runs `ansible-playbook` from the Mac to patch Enterprise Linux 9 hosts. The pilot has two dedicated Rocky Linux guests, one for Redis and one for Kafka. Keep the same patch play usable with a private Dev/Test inventory.
 
+## From a change to a pull request
+
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) and check the current branch and working tree. For new work, branch from current `main`. For an existing change, continue on its branch and preserve other contributors' edits.
+2. Identify what the Engineer should observe. For a bug, reproduce the failure where practical and add a regression check if the existing tests miss it. Update the [runbook](README.md) when the commands or expected results change.
+3. Run `make check` and choose the [verification scenario](CONTRIBUTING.md#verify-the-behavior-you-changed) for the change. Record the command, the observed result, and anything relevant you couldn't verify.
+4. Review `git status --short` and `git diff --cached` before committing. Before pushing, review the full branch diff against its base, usually `git diff origin/main...HEAD`.
+5. When asked to publish, push the branch and open or update the PR for this change. Use the [PR template](.github/pull_request_template.md) even when submitting from a CLI. Share the PR link and the CI status for the pushed commit.
+
 ## Find the right place to edit
 
 | If you're changing | Start here |
@@ -19,8 +27,6 @@ Apply the [Ansible and Makefile conventions](CONTRIBUTING.md#ansible-and-makefil
 - Process one host at a time. A failed check stops the selected rollout. Preserve the hold for the Engineer when maintenance fails. On success, save verified evidence on the controller before releasing the hold.
 - Verify platform health through Redis replication and persistence or Kafka quorum and partition checks. Keep baseline observations separate from post-maintenance results. A retained-kernel recovery verifies the previous kernel and service health. Package and data restoration follow separate procedures.
 
-## Verify a change
+## Use the disposable lab
 
-Run `make check` from the repository root. Use the disposable lab inventory for guest tests and the [contributor guide](CONTRIBUTING.md#verify-the-behavior-you-changed) to choose the scenario. Use the [README](README.md) for operator-facing instructions and update it when an Engineer's commands or expected results change.
-
-Worktrees on the same Mac share Lima's default `forge-redis` and `forge-kafka` instances. If you need a fresh baseline alongside an existing lab, set `LIMA_HOME` to a separate short directory before `make lab` and keep it set through `make stop`.
+Use the lab inventory for guest tests. Worktrees on the same Mac share Lima's default `forge-redis` and `forge-kafka` instances. If you need a fresh baseline alongside an existing lab, set `LIMA_HOME` to a separate short directory before `make lab` and keep it set through `make stop`.

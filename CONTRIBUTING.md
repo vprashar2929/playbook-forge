@@ -4,7 +4,7 @@ Start from the latest `main` and keep each pull request focused on one change an
 
 ## Run the local checks
 
-Install Make, Python 3.12, and `jq` if needed. Run the checks from the repository root before opening a pull request.
+Make sure `make`, `python3.12`, and `jq` are on your `PATH`. Run the checks from the repository root before opening a pull request.
 
 ```sh
 make check
@@ -41,6 +41,6 @@ The [lab runbook](README.md#run-the-lab) covers Mac setup and the direct Ansible
 
 ## Open a pull request
 
-Describe the problem, the change, the commands you ran, and what you observed. Name any relevant scenario you couldn't run. For a recovery fix, useful evidence is that Redis booted the previous kernel and answered `PONG` while Kafka kept its original boot ID.
+Review the full branch diff against `main` and give the PR a title that describes the change. Use the [PR template](.github/pull_request_template.md) to explain the problem, the fix, and how you verified it. For a recovery fix, useful evidence is that Redis booted the previous kernel and answered `PONG` while Kafka kept its original boot ID.
 
 Keep client inventories, credentials, real advisory manifests, and raw `.run/` records private. Use synthetic values or a short, sanitized observation in the PR.
