@@ -83,6 +83,8 @@ Define `patch_targets` with role groups `redis` and `kafka`. Use [the synthetic 
 
 Set `patch_role`, `expected_hostname`, `config_paths`, `patch_change_id` and `patch_topology` per host or group. Use `redis_cli_args` for the local Redis listener/TLS/ACL and a vaulted `redis_password` if required. Set `kafka_bin`, `kafka_bootstrap`, `kafka_voters` and optional persistent guest-side `kafka_command_config` for the actual listener and credentials. Set `allowed_failed_units` only for reviewed exceptions. Use one designated control node and schedule one active run per service group. The patch play processes one host at a time and takes an exclusive hold on that host before maintenance.
 
+Redis health checks use `redis-cli -e` so command errors stop the window at the failed probe. The account needs `PING`, `INFO`, and `DBSIZE`. Redis Cluster also requires `CLUSTER INFO`.
+
 ### Clustered Dev/Test
 
 A hostname list establishes service placement. It cannot establish a Redis primary/replica relationship, Kafka voting membership, or acceptable write interruption. Set `patch_topology: cluster` for a real Redis Cluster or multi-voter KRaft deployment. Supply the site's reviewed Ansible tasks under `maintenance/<role>/` beside the private inventory. Readiness runs the peer precheck. Apply requires all four files before maintenance. These are site integration points; validation in this repository exercises the single-node branches.

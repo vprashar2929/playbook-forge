@@ -1,7 +1,7 @@
 ---
 - name: Probe the configured Redis listener
   vars:
-    redis_cli: "{{ ['redis-cli', '--raw'] + (redis_cli_args | default([])) }}"
+    redis_cli: "{{ ['redis-cli', '--raw', '-e'] + (redis_cli_args | default([])) }}"
   environment: "{{ {'REDISCLI_AUTH': redis_password} if redis_password is defined else {} }}"
   no_log: "{{ redis_password is defined }}"
   block:
@@ -12,7 +12,7 @@
       changed_when: false
       failed_when: redis_ping.rc != 0 or redis_ping.stdout | trim != 'PONG'
 
-    - name: Read Redis server, persistence and replication information
+    - name: Read Redis INFO for server, persistence and replication checks
       ansible.builtin.command:
         argv: "{{ redis_cli + ['INFO'] }}"
       register: redis_info
