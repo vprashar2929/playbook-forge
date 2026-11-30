@@ -16,7 +16,7 @@ An Engineer runs `ansible-playbook` from the Mac to patch Enterprise Linux 9 hos
 | --- | --- |
 | Architecture diagram | Update the [README overview and editable drawing](README.md#patch-architecture) when the workflow they show changes. |
 | VM creation, service setup, or synthetic inventory | [Lima template](lab/lima.yaml), [setup play](lab/setup.yml), [lab inventory](inventories/lab/) |
-| Patch order, RPM verification, or service health | [Patch play](playbooks/patch.yml) and the [tasks it calls](playbooks/tasks/) |
+| Patch order, RPM verification, or service health | [Shared patch sequence](playbooks/tasks/patch-window.yml) and [platform entry points](README.md#select-a-platform) |
 | Held hosts, kernel recovery, or reporting | [Recovery play](playbooks/recover.yml), [evidence task](playbooks/tasks/evidence.yml), [controller regression tests](tests/window.yml) |
 | Local commands or the optional reporting wrapper | [Makefile](Makefile), [shell launcher](scripts/run-patch), [selection tests](tests/selection.sh) |
 

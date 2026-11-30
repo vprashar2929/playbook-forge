@@ -1,10 +1,4 @@
 ---
-- name: Wait for the target to rejoin
-  ansible.builtin.command:
-    argv: "{{ kube_cli + ['wait', '--for=condition=Ready', 'node/' ~ kube_node, '--timeout=180s', '--request-timeout=190s'] }}"
-  delegate_to: "{{ kube_observer }}"
-  changed_when: false
-
 - name: Require fresh cluster and boot observations while isolated
   ansible.builtin.import_tasks: cluster.yml
 
@@ -26,13 +20,13 @@
       ansible.builtin.import_tasks: control-health.yml
 
     - name: Confirm the backend remains isolated on both peers before restoration
-      ansible.builtin.include_tasks: lb.yml
+      ansible.builtin.include_tasks: haproxy.yml
       loop: "{{ groups.kube_lbs }}"
       loop_control: {loop_var: lb_peer}
       vars: {lb_state: MAINT}
 
     - name: Restore the target to both peers and wait for actual backend health
-      ansible.builtin.include_tasks: lb.yml
+      ansible.builtin.include_tasks: haproxy.yml
       loop: "{{ groups.kube_lbs }}"
       loop_control: {loop_var: lb_peer}
       vars: {lb_action: ready, lb_state: UP}

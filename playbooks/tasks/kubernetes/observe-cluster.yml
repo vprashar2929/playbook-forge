@@ -1,0 +1,46 @@
+---
+- name: Verify the load-balanced API is ready
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', '--raw=/readyz'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: api
+  changed_when: false
+  failed_when: api.rc != 0 or api.stdout | trim != 'ok'
+
+- name: Read cluster membership through the surviving peer
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'nodes', '-o', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: nodes
+  changed_when: false
+
+- name: Match API membership to the inventory and control-plane roles
+  vars:
+    members: "{{ (nodes.stdout | from_json)['items'] }}"
+    control_planes: "{{ members | selectattr('metadata.labels', 'contains', 'node-role.kubernetes.io/control-plane') | map(attribute='metadata.name') }}"
+  ansible.builtin.assert:
+    that:
+      - control_planes | sort == groups.kube_control_plane | map('extract', hostvars, 'kube_node') | sort
+      - members | map(attribute='metadata.name') | sort == groups.kubelet | map('extract', hostvars, 'kube_node') | sort
+
+- name: Identify the selected node in the cluster
+  ansible.builtin.set_fact:
+    kube_target: "{{ (nodes.stdout | from_json)['items'] | selectattr('metadata.name', 'equalto', kube_node) | first }}"
+
+- name: Verify the target address
+  ansible.builtin.assert:
+    that:
+      - expected_ip in (kube_target.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address'))
+
+- name: Require every peer of the selected node to be Ready
+  ansible.builtin.assert:
+    that: >-
+      (item.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | list) == ['True']
+  loop: "{{ (nodes.stdout | from_json)['items'] | rejectattr('metadata.name', 'equalto', kube_node) }}"
+  loop_control:
+    label: "{{ item.metadata.name }}"
+
+- name: Read the selected node's Ready condition
+  ansible.builtin.set_fact:
+    kube_target_ready: >-
+      {{ (kube_target.status.conditions | selectattr('type', 'equalto', 'Ready') | map(attribute='status') | list) == ['True'] }}

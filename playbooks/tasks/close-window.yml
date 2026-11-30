@@ -9,6 +9,11 @@
     path: "{{ hold_path }}"
     state: absent
 
+- name: Release the verified Kubernetes maintenance window
+  ansible.builtin.include_tasks: kubernetes/hold.yml
+  vars: {reserve_window: false}
+  when: patch_role == 'kubelet'
+
 - name: Record the completed window
   ansible.builtin.include_tasks: evidence.yml
   vars:

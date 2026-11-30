@@ -1,0 +1,11 @@
+---
+- name: Run the Kubernetes OS patch window
+  hosts: patch_targets:&kubelet
+  gather_facts: false
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  vars_files: [vars/window.yml]
+  tasks:
+    - name: Run the shared patch sequence
+      ansible.builtin.import_tasks: tasks/patch-window.yml

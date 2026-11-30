@@ -1,0 +1,50 @@
+---
+- name: Read the pods on the held worker after drain
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', 'pods', '-A', '--field-selector=spec.nodeName=' ~ kube_node, '-o', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  register: worker_pods
+  changed_when: false
+
+- name: Read the required workload controllers
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['get', item[1], '-n', item[0], '-o', 'json'] }}"
+  delegate_to: "{{ kube_observer }}"
+  loop: "{{ kube_rollouts }}"
+  register: controllers
+  changed_when: false
+
+- name: Verify required rollouts that can complete with the worker isolated
+  ansible.builtin.command:
+    argv: "{{ kube_cli + ['rollout', 'status', item.item[1], '-n', item.item[0], '--timeout=120s', '--request-timeout=130s'] }}"
+  delegate_to: "{{ kube_observer }}"
+  loop: "{{ controllers.results }}"
+  loop_control:
+    label: "{{ item.item | join('/') }}"
+  when: (item.stdout | from_json).kind != 'DaemonSet'
+  changed_when: false
+
+- name: Require each DaemonSet to be available on all surviving nodes where it is scheduled
+  vars:
+    daemon: "{{ item.stdout | from_json }}"
+    status: "{{ daemon.status }}"
+    # A surge can leave two pods for one DaemonSet on the same worker.
+    worker_replicas: >-
+      {{ (worker_pods.stdout | from_json)['items'] | subelements('metadata.ownerReferences', skip_missing=true)
+         | selectattr('1.uid', 'equalto', daemon.metadata.uid) | selectattr('1.controller', 'defined')
+         | selectattr('1.controller') | map(attribute='0') | list }}
+  ansible.builtin.assert:
+    that:
+      - status.observedGeneration == daemon.metadata.generation
+      - status.updatedNumberScheduled == status.desiredNumberScheduled
+      - status.numberMisscheduled == 0
+      - >-
+        status.numberAvailable | default(0) == status.desiredNumberScheduled or
+        (status.numberAvailable | default(0) > 0 and status.numberAvailable == status.desiredNumberScheduled - 1
+         and worker_replicas | length == 1 and worker_replicas[0].metadata.deletionTimestamp is undefined
+         and not (worker_replicas[0].status.conditions | default([]) | selectattr('type', 'equalto', 'Ready')
+                  | selectattr('status', 'equalto', 'True') | list))
+  loop: "{{ controllers.results }}"
+  loop_control:
+    label: "{{ item.item | join('/') }}"
+  when: daemon.kind == 'DaemonSet'

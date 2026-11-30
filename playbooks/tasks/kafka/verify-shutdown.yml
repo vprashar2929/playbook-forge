@@ -1,0 +1,16 @@
+---
+- name: Read shutdown messages for this window
+  ansible.builtin.command:
+    argv: [journalctl, --no-pager, -o, cat, -u, kafka.service, "--since=@{{ stop_start.stdout }}"]
+  register: shutdown_log
+  changed_when: false
+
+- name: Require graceful completion without a fatal error or timeout
+  ansible.builtin.assert:
+    that:
+      - shutdown_log.stdout is search('(?i)graceful shutdown completed')
+      - shutdown_log.stdout is not search('(?i)fatal|timed out|failed to (stop|shut down)')
+
+- name: Clear the verified Kafka shutdown status
+  ansible.builtin.command: systemctl reset-failed kafka.service
+  changed_when: true

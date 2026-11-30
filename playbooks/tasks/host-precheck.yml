@@ -1,0 +1,68 @@
+---
+- name: Check for interrupted maintenance
+  ansible.builtin.stat:
+    path: "{{ hold_path }}"
+  register: hold
+
+- name: Require the previous window to be reconciled
+  ansible.builtin.assert:
+    that: not hold.stat.exists
+    fail_msg: "Existing OS patch hold on {{ inventory_hostname }}. Inspect the recorded window before resuming."
+
+- name: Record the actual boot and kernel before changes
+  ansible.builtin.set_fact:
+    prior_kernel: "{{ initial_kernel.stdout }}"
+    backup_dir: "/var/backups/playbook-forge/{{ window_dir | basename }}"
+
+- name: Find installed kernels at or below the approved RPM version
+  ansible.builtin.command:
+    argv:
+      - dnf
+      - -q
+      - -C
+      - --disablerepo=*
+      - repoquery
+      - --installed
+      - --whatprovides
+      - "kernel-core <= {{ patch_kernel.rsplit('.', 1)[0] }}"
+      - --qf
+      - '%{version}-%{release}.%{arch}'
+  register: permitted_kernels
+  changed_when: false
+
+- name: Reject a target older than the running kernel
+  ansible.builtin.assert:
+    that: prior_kernel in permitted_kernels.stdout_lines
+
+- name: Check the bootloader default
+  ansible.builtin.command: grubby --default-kernel
+  register: boot_default
+  changed_when: false
+
+- name: Check for outstanding host reboot
+  ansible.builtin.command: needs-restarting -r
+  register: reboot_hint
+  changed_when: false
+  environment: {LC_ALL: C}
+  failed_when: reboot_hint.rc not in [0, 1] or (reboot_hint.rc == 1 and 'Reboot is required' not in reboot_hint.stdout)
+
+- name: Check free space on the boot, package and backup filesystems
+  ansible.builtin.command: df -m --output=avail /boot /usr /var
+  register: space
+  changed_when: false
+
+- name: Require adequate space and a reconciled boot selection
+  ansible.builtin.assert:
+    that:
+      - (space.stdout_lines[1:] | map('trim') | map('int') | min) >= (patch_min_free_mib | default(256) | int)
+      - boot_default.stdout == '/boot/vmlinuz-' ~ prior_kernel
+
+- name: Inspect systemd and the platform before maintenance
+  ansible.builtin.import_tasks: units.yml
+
+- name: Verify the service will start after reboot
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, "{{ patch_role }}.service"]
+  register: unit_enabled
+  changed_when: false
+  failed_when: unit_enabled.stdout != 'enabled'

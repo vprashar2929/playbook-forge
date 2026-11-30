@@ -1,0 +1,22 @@
+---
+- name: Reserve one Kubernetes maintenance window across the cluster
+  ansible.builtin.include_tasks: kubernetes/hold.yml
+  vars: {reserve_window: true}
+  when: patch_role == 'kubelet'
+
+- name: Take an exclusive host hold
+  ansible.builtin.command:
+    argv: [mkdir, -m, '0700', "{{ hold_path }}"]
+  changed_when: true
+
+- name: Mark progress before any disruptive action
+  ansible.builtin.include_tasks: evidence.yml
+  vars: {outcome: in progress - verify if interrupted}
+
+- name: Save recovery context on the host
+  ansible.builtin.copy:
+    dest: "{{ hold_path }}/window.json"
+    mode: '0600'
+    content: >-
+      {{ {'host': inventory_hostname, 'role': patch_role, 'before': prior_kernel,
+      'target': patch_kernel, 'change': patch_change_id, 'backup': backup_dir} | to_nice_json }}

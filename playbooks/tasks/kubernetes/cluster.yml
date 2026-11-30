@@ -1,13 +1,12 @@
 ---
-- name: Verify the load-balanced API is ready
+- name: Wait for the target to rejoin
   ansible.builtin.command:
-    argv: "{{ kube_cli + ['get', '--raw=/readyz'] }}"
+    argv: "{{ kube_cli + ['wait', '--for=condition=Ready', 'node/' ~ kube_node, '--timeout=180s', '--request-timeout=190s'] }}"
   delegate_to: "{{ kube_observer }}"
-  register: api
   changed_when: false
-  failed_when: api.rc != 0 or api.stdout | trim != 'ok'
+  when: final_boot.stdout is defined
 
-- name: Wait for kubelet to publish this boot before evaluating recovery
+- name: Wait for kubelet to publish this boot after reboot
   ansible.builtin.command:
     argv: >-
       {{ kube_cli + ['wait', 'node/' ~ kube_node, '--for=jsonpath={.status.nodeInfo.bootID}=' ~ final_boot.stdout,
@@ -16,31 +15,11 @@
   changed_when: false
   when: final_boot.stdout is defined
 
-- name: Read cluster membership through the surviving peer
-  ansible.builtin.command:
-    argv: "{{ kube_cli + ['get', 'nodes', '-o', 'json'] }}"
-  delegate_to: "{{ kube_observer }}"
-  register: nodes
-  changed_when: false
+- name: Check API membership, target identity and peer health
+  ansible.builtin.import_tasks: observe-cluster.yml
 
-- name: Match API membership to the inventory and require every node Ready
-  vars:
-    members: "{{ (nodes.stdout | from_json)['items'] }}"
-    control_planes: "{{ members | selectattr('metadata.labels', 'contains', 'node-role.kubernetes.io/control-plane') | map(attribute='metadata.name') }}"
+- name: Require the selected node to be Ready on its current boot
   ansible.builtin.assert:
     that:
-      - control_planes | sort == groups.kube_control_plane | map('extract', hostvars, 'kube_node') | sort
-      - members | map(attribute='metadata.name') | sort == groups.kubelet | map('extract', hostvars, 'kube_node') | sort
-      - >-
-        members | map(attribute='status.conditions') | flatten | selectattr('type', 'equalto', 'Ready')
-        | selectattr('status', 'equalto', 'True') | length == members | length
-
-- name: Identify the selected node in the cluster
-  ansible.builtin.set_fact:
-    kube_target: "{{ (nodes.stdout | from_json)['items'] | selectattr('metadata.name', 'equalto', kube_node) | first }}"
-
-- name: Verify the live node address and boot identity
-  ansible.builtin.assert:
-    that:
-      - expected_ip in (kube_target.status.addresses | selectattr('type', 'equalto', 'InternalIP') | map(attribute='address'))
+      - kube_target_ready
       - kube_target.status.nodeInfo.bootID == (final_boot.stdout | default(initial_boot.stdout))

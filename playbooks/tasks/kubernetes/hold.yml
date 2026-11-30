@@ -1,14 +1,14 @@
 ---
 - name: Reserve this cluster maintenance window
   ansible.builtin.command:
-    argv: [mkdir, -m, '0700', /var/lib/playbook-forge-kubernetes.hold]
+    argv: [mkdir, -m, '0700', "{{ kube_hold_path }}"]
   delegate_to: "{{ groups.kube_lbs[0] }}"
   changed_when: true
   when: reserve_window
 
 - name: Record ownership of the cluster hold on the stable coordination peer
   ansible.builtin.copy:
-    dest: /var/lib/playbook-forge-kubernetes.hold/window.json
+    dest: "{{ kube_hold_path }}/window.json"
     content: "{{ {'host': inventory_hostname, 'change': patch_change_id, 'window': window_dir | basename} | to_nice_json }}"
     mode: '0600'
   delegate_to: "{{ groups.kube_lbs[0] }}"
@@ -16,7 +16,7 @@
 
 - name: Release the cluster for the next verified change
   ansible.builtin.file:
-    path: /var/lib/playbook-forge-kubernetes.hold
+    path: "{{ kube_hold_path }}"
     state: absent
   delegate_to: "{{ groups.kube_lbs[0] }}"
   when: not reserve_window

@@ -1,0 +1,14 @@
+---
+- name: Hash the private recovery archive
+  ansible.builtin.stat:
+    path: "{{ backup_dir }}/config.tar"
+    checksum_algorithm: sha256
+  register: saved_archive
+
+- name: Save the pre-window runtime, scope and backup digest
+  ansible.builtin.copy:
+    dest: "{{ hold_path }}/worker-backup.json"
+    mode: '0600'
+    content: >-
+      {{ {'window': window_dir | basename, 'runtime': baseline_health.runtime,
+      'runtime_changed': runtime_update, 'sha256': saved_archive.stat.checksum} | to_nice_json }}

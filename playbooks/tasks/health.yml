@@ -9,4 +9,5 @@
   changed_when: false
 
 - name: Verify role-specific platform health
-  ansible.builtin.include_tasks: "{{ patch_role }}.yml"
+  ansible.builtin.include_tasks:
+    file: "{{ 'kubernetes' if patch_role == 'kubelet' else patch_role }}/health.yml"
