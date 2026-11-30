@@ -2,6 +2,8 @@
 
 Start from the latest `main` and keep each pull request focused on one change an Engineer can verify. For a bug, share the shortest command or lab scenario that reproduces it and what you expected to happen. Improvements to the playbooks, lab, tests, and runbook are welcome.
 
+When proposing support for a platform, describe the manual maintenance step, the observation that makes it safe to continue, and what the Engineer does if it fails. Distinguish what you verified in the lab from what needs site confirmation. For example, the kubeadm lab can demonstrate how the play handles a blocked eviction. Draining a Dev/Test worker also depends on that cluster's disruption budgets and spare capacity.
+
 ## Run the local checks
 
 Make sure `make`, `python3.12`, and `jq` are on your `PATH`. Run the checks from the repository root before opening a pull request.
@@ -32,6 +34,7 @@ This installs the pinned development tools outside the checkout, runs the [Ansib
 | Change | What to check |
 | --- | --- |
 | Documentation | Check the referenced paths and follow any setup or operator steps you changed. |
+| Host selection | Preview the affected inventory and limit, for example `ansible-playbook -i inventories/lab/hosts.yml playbooks/patch.yml --limit redis --list-hosts`. Expect only `lima-forge-redis`. For changes to how a run records its targets, check the resulting `targets.json` through both the direct CLI and the reporting wrapper, as in [the selection tests](tests/selection.sh). |
 | Architecture diagram | Compare the changed steps with the playbooks. Follow the [diagram update instructions](README.md#patch-architecture), then open the README preview and check that the labels and arrows are readable. |
 | Makefile target | Preview the changed recipe, then run the target. For example, use `make -n ready` followed by `make ready` against the disposable lab. |
 | Provisioning | Run `make lab` on a fresh lab, then run it again. Redis should answer `PING` on its VM and Kafka should list the `forge-pilot` topic on its own VM. |
