@@ -4,7 +4,6 @@
   connection: local
   gather_facts: true
   vars:
-    ansible_python_interpreter: "{{ ansible_playbook_python }}"
     patch_change_id: fixture
     patch_advisories: []
     patch_targets_nevra: []
@@ -87,6 +86,54 @@
               - record.before_health == baseline_health
               - record.last_health['keys'] == '13'
               - hold_path is not exists
+
+        - name: Create the host and cluster holds for a Kubernetes window
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: '0700'
+          loop: ["{{ hold_path }}", "{{ scratch.path }}/cluster-hold"]
+
+        - name: Simulate a coordinating peer that cannot run the release module
+          ansible.builtin.add_host:
+            name: fixture-coordinator
+            groups: kube_lbs
+            ansible_connection: local
+            ansible_python_interpreter: /usr/bin/false
+
+        - name: Exercise the Kubernetes close and its failure report
+          vars:
+            patch_role: kubelet
+            kube_hold_path: "{{ scratch.path }}/cluster-hold"
+          block:
+            - name: Attempt to close both holds
+              ansible.builtin.include_tasks: ../playbooks/tasks/close-window.yml
+          rescue:
+            - name: Verify the last durable report before rescue changes it
+              vars:
+                record: "{{ lookup('ansible.builtin.file', host_record) | from_json }}"
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Release the cluster for the next verified change'
+                  - record.outcome == 'verified - hold release unconfirmed'
+
+            - name: Run the same failure handler as the patch play
+              block:
+                - name: Record the failed release and stop the rollout
+                  ansible.builtin.include_tasks: ../playbooks/tasks/failed-window.yml
+              rescue:
+                - name: Require a deliberate rollout stop
+                  ansible.builtin.assert:
+                    that: ansible_failed_task.name == 'Stop the selected group for Engineer review'
+
+        - name: Verify the final report distinguishes the two holds
+          vars:
+            record: "{{ lookup('ansible.builtin.file', host_record) | from_json }}"
+          ansible.builtin.assert:
+            that:
+              - record.outcome == 'host hold absent, cluster hold status unknown - Release the cluster for the next verified change'
+              - hold_path is not exists
+              - (scratch.path ~ '/cluster-hold') is directory
       always:
         - name: Remove the test directory
           ansible.builtin.file:

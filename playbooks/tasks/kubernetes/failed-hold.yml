@@ -1,0 +1,14 @@
+---
+- name: Read the cluster hold on the coordinating peer
+  ansible.builtin.stat:
+    path: "{{ kube_hold_path }}"
+  delegate_to: "{{ groups.kube_lbs[0] }}"
+  register: failed_cluster_hold
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Include both hold observations in the failure record
+  ansible.builtin.set_fact:
+    hold_status: >-
+      host {{ hold_status }}, cluster {{ ('held' if failed_cluster_hold.stat.exists else 'hold absent')
+      if failed_cluster_hold.stat.exists is defined else 'hold status unknown' }}

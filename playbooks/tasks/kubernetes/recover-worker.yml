@@ -1,7 +1,7 @@
 ---
 - name: Read the coordinating peer's held window
   ansible.builtin.slurp:
-    src: /var/lib/playbook-forge-kubernetes.hold/window.json
+    src: "{{ kube_hold_path }}/window.json"
   delegate_to: "{{ groups.kube_lbs[0] }}"
   register: coordination
 
@@ -24,13 +24,17 @@
       - original.window == lock.window
 
 - name: Require the held worker to be reachable and still cordoned
-  ansible.builtin.import_tasks: cluster.yml
+  ansible.builtin.import_tasks: observe-cluster.yml
 
 - name: Verify recovery is restricted to this isolated worker
   ansible.builtin.assert:
     that:
       - not kube_master and kube_target.spec.unschedulable | default(false)
       - original.runtime | length > 0
+      - >-
+        kube_target.status.nodeInfo.bootID == initial_boot.stdout or
+        (not kube_target_ready and ansible_facts.machine_id | default('') | length > 0
+         and kube_target.status.nodeInfo.machineID == ansible_facts.machine_id)
 
 - name: Inspect the protected backup before using it
   ansible.builtin.stat:
@@ -51,8 +55,8 @@
   register: eviction
   changed_when: eviction.stdout is search('(?m)^(pod/[^ ]+ evicted|node/[^ ]+ cordoned)$')
 
-- name: Verify peer workloads are available
-  ansible.builtin.import_tasks: rollouts.yml
+- name: Verify the required workloads before restoring the worker
+  ansible.builtin.import_tasks: recovery-workloads.yml
 
 - name: Restore the saved runtime tools if the window changed them
   when: original.runtime_changed
@@ -71,10 +75,8 @@
         include: "{{ kube_binaries | map('regex_replace', '^', 'usr/local/bin/') | list }}"
         extra_opts: [--strip-components=2]
 
-    - name: Activate and verify the recorded pre-window runtime
-      ansible.builtin.include_tasks: runtime.yml
-      vars:
-        required_runtime: "{{ original.runtime }}"
+    - name: Install the saved runtime for the recovery boot
+      ansible.builtin.import_tasks: install-runtime.yml
   always:
     - name: Remove the restoration staging directory
       ansible.builtin.file:

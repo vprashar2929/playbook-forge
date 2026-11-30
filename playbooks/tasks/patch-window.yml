@@ -1,0 +1,144 @@
+---
+- name: Run the approved OS patch window
+  module_defaults:
+    ansible.builtin.dnf:
+      conf_file: "{{ stage.path }}/dnf.conf"
+      disablerepo: ['*']
+      cacheonly: true
+      install_weak_deps: false
+  block:
+    - name: Validate the scope and control path
+      ansible.builtin.import_tasks: identity.yml
+
+    - name: Verify the host, kernel, disk space and service before maintenance
+      ansible.builtin.import_tasks: host-precheck.yml
+
+    - name: Verify the assigned role before maintenance
+      ansible.builtin.include_tasks: health.yml
+
+    - name: Preserve the platform baseline
+      ansible.builtin.set_fact:
+        baseline_health: "{{ role_evidence }}"
+        post_health: null
+        baseline_failed_units: "{{ failed_units.stdout_lines }}"
+
+    - name: Save the pre-change RPM inventory
+      ansible.builtin.include_tasks: snapshot.yml
+      vars: {snapshot_phase: before}
+
+    - name: Verify peer capacity, replication and maintenance order
+      ansible.builtin.include_tasks: "{{ maintenance_dir }}/precheck.yml"
+      when: patch_topology == 'cluster'
+
+    - name: Create a private staging directory for this window
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: forge-rpms-
+      register: stage
+      changed_when: false
+
+    - name: Review and apply the approved package window
+      block:
+        - name: Resolve and verify the advisory RPMs
+          ansible.builtin.import_tasks: packages.yml
+
+        - name: Stage the approved Kubernetes runtime before the maintenance window
+          ansible.builtin.include_tasks: kubernetes/stage-runtime.yml
+          when: patch_role == 'kubelet' and runtime_update | default(false)
+
+        - name: Decide whether maintenance is needed
+          ansible.builtin.set_fact:
+            needs_window: "{{ staged_rpms | length > 0 or prior_kernel != patch_kernel or reboot_hint.rc == 1 or runtime_update | default(false) }}"
+
+        - name: Require a follower before reserving a disruptive control-plane window
+          ansible.builtin.include_tasks: kubernetes/follower.yml
+          when: patch_role == 'kubelet' and kube_master and needs_window
+
+        - name: Record the starting state and package plan
+          ansible.builtin.include_tasks: evidence.yml
+          vars:
+            observed_kernel: "{{ prior_kernel }}"
+            outcome: "{{ 'ready' if needs_window else 'already current and healthy' }}"
+
+        - name: Apply the approved host window
+          when: patch_apply | default(false) | bool and needs_window
+          block:
+            - name: Reserve the maintenance window and record its owner
+              ansible.builtin.include_tasks: reserve-window.yml
+
+            - name: Back up and verify the service configuration
+              ansible.builtin.include_tasks: backup.yml
+
+            - name: Save the verified worker recovery inputs
+              ansible.builtin.include_tasks: kubernetes/worker-backup.yml
+              when: patch_role == 'kubelet' and not kube_master
+
+            - name: Read the transaction history before installing RPMs
+              ansible.builtin.command: dnf -q -C --disablerepo=* history list
+              environment: {LC_ALL: C}
+              register: history_before
+              changed_when: false
+              when: staged_rpms | length > 0
+
+            - name: Prepare the member for removal or perform approved planned failover
+              ansible.builtin.include_tasks: "{{ maintenance_dir }}/prepare.yml"
+              when: patch_topology == 'cluster'
+
+            - name: Stop the service and verify the shutdown
+              ansible.builtin.import_tasks: stop-service.yml
+              when: patch_role != 'kubelet'
+
+            - name: Verify surviving peers after the member stopped
+              ansible.builtin.include_tasks: "{{ maintenance_dir }}/peers_offline.yml"
+              when: patch_topology == 'cluster' and patch_role != 'kubelet'
+
+            - name: Install the approved RPMs and verify the DNF transaction
+              ansible.builtin.include_tasks: install-packages.yml
+              when: staged_rpms | length > 0
+
+            - name: Save transaction evidence off the host
+              ansible.builtin.include_tasks: evidence.yml
+              vars: {outcome: packages verified - awaiting boot and platform checks}
+
+            - name: Activate the approved Kubernetes runtime after the reviewed OS update
+              ansible.builtin.include_tasks: kubernetes/runtime.yml
+              when: patch_role == 'kubelet' and runtime_update | default(false)
+
+            - name: Select the kernel, reboot if required and verify the running kernel
+              ansible.builtin.include_tasks: boot.yml
+
+            - name: Save the post-change RPM inventory
+              ansible.builtin.include_tasks: snapshot.yml
+              vars: {snapshot_phase: after}
+
+            - name: Require all approved builds to be installed
+              ansible.builtin.assert:
+                that: patch_targets_nevra | difference(installed_builds) | length == 0
+
+            - name: Verify no updates remain for the scoped advisories
+              ansible.builtin.command:
+                argv: "{{ ['dnf', '-q', '-C'] + dnf_repos + ['--advisories=' ~ (patch_advisories | join(',')), 'check-update'] }}"
+              changed_when: false
+
+            - name: Verify platform recovery across the observation interval
+              ansible.builtin.include_tasks: steady.yml
+
+            - name: Verify cluster rejoin and restore intended membership
+              ansible.builtin.include_tasks: "{{ maintenance_dir }}/returned.yml"
+              when: patch_topology == 'cluster'
+
+            - name: Verify the host needs no further reboot
+              ansible.builtin.command: needs-restarting -r
+              changed_when: false
+
+            - name: Close the verified host window
+              ansible.builtin.include_tasks: close-window.yml
+          rescue:
+            - name: Record the failed step and stop the selected rollout
+              ansible.builtin.include_tasks: failed-window.yml
+      always:
+        - name: Remove this window's staged RPMs
+          ansible.builtin.file:
+            path: "{{ stage.path }}"
+            state: absent
+          changed_when: false

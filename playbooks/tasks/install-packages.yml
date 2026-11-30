@@ -1,0 +1,28 @@
+---
+- name: Install the verified local RPMs with all repositories disabled
+  ansible.builtin.dnf:
+    name: "{{ staged_rpms }}"
+    state: present
+  register: transaction
+
+- name: Verify DNF performed the reviewed transaction
+  ansible.builtin.assert:
+    that: (transaction.results | sort) == (preview.results | sort)
+
+- name: Capture the latest local DNF history entry after installation
+  ansible.builtin.command: dnf -C --disablerepo=* history info last
+  environment: {LC_ALL: C}
+  register: history
+  changed_when: false
+
+- name: Attribute the new history entry to this installation
+  vars:
+    previous_id: "{{ history_before.stdout | regex_findall('(?m)^ *([0-9]+) +[|]') | first | default(0) | int }}"
+    latest_id: "{{ history.stdout | regex_findall('(?m)^Transaction ID *: *([0-9]+)$') | first | int }}"
+  ansible.builtin.set_fact:
+    transaction_id: "{{ latest_id | int if latest_id | int == (previous_id | int) + 1 else none }}"
+
+- name: Require an unambiguous transaction before reboot
+  ansible.builtin.assert:
+    that: transaction_id is not none
+    fail_msg: DNF history changed concurrently. Review the package results and history before continuing.

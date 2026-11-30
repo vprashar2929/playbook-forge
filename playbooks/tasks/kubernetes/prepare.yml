@@ -49,13 +49,13 @@
       changed_when: false
 
     - name: Recheck both peers under the hold before taking the backend out of service
-      ansible.builtin.include_tasks: lb.yml
+      ansible.builtin.include_tasks: haproxy.yml
       loop: "{{ groups.kube_lbs }}"
       loop_control: {loop_var: lb_peer}
       vars: {lb_state: UP}
 
     - name: Put only the target backend in maintenance on both peers
-      ansible.builtin.include_tasks: lb.yml
+      ansible.builtin.include_tasks: haproxy.yml
       loop: "{{ groups.kube_lbs }}"
       loop_control: {loop_var: lb_peer}
       vars: {lb_action: maint, lb_state: MAINT}

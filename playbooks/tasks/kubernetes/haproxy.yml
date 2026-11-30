@@ -1,0 +1,68 @@
+---
+- name: Require a simple backend and server identifier for the runtime socket
+  ansible.builtin.assert:
+    that:
+      - kube_backend is match('^[a-zA-Z0-9_.-]+$')
+      - kube_backend_server is match('^[a-zA-Z0-9_.-]+$')
+      - kube_lb_socket is abs
+
+- name: Confirm the configured server maps to the target IP before changing the backend
+  vars:
+    server_state_fields: "{{ servers.stdout_lines[1].lstrip('# ').split() }}"
+    matching_servers: >-
+      {{ servers.stdout_lines[2:] | select | map('split')
+         | selectattr(server_state_fields.index('be_name') | string, 'equalto', kube_backend)
+         | selectattr(server_state_fields.index('srv_name') | string, 'equalto', kube_backend_server)
+         | selectattr(server_state_fields.index('srv_addr') | string, 'equalto', expected_ip) | list }}
+  ansible.builtin.command:
+    argv: [socat, STDIO, "UNIX-CONNECT:{{ kube_lb_socket }}"]
+    stdin: "show servers state {{ kube_backend }}"
+  delegate_to: "{{ lb_peer }}"
+  register: servers
+  changed_when: false
+  failed_when: servers.rc != 0 or servers.stdout_lines | length < 3 or matching_servers | length != 1
+
+- name: Set only the selected backend server to the requested runtime state
+  ansible.builtin.command:
+    argv: [socat, STDIO, "UNIX-CONNECT:{{ kube_lb_socket }}"]
+    stdin: "set server {{ kube_backend }}/{{ kube_backend_server }} state {{ lb_action }}"
+  delegate_to: "{{ lb_peer }}"
+  register: state_change
+  failed_when: state_change.rc != 0 or state_change.stdout | trim | length > 0
+  changed_when: true
+  when: lb_action is defined
+
+- name: Verify and record the live API backend on this proxy
+  vars:
+    backend_servers: >-
+      {%- set servers = [] -%}
+      {%- for row in stats.stdout | from_json -%}
+      {%- set fields = dict(row | map(attribute='field.name') | zip(row | map(attribute='value.value'))) -%}
+      {%- set _ = servers.append(fields) -%}
+      {%- endfor -%}
+      {{ servers }}
+    expected_servers: "{{ groups.kube_control_plane | map('extract', hostvars, 'kube_backend_server') | sort }}"
+    target: "{{ backend_servers | selectattr('svname', 'equalto', kube_backend_server) | list }}"
+    peers: "{{ backend_servers | rejectattr('svname', 'equalto', kube_backend_server) | list }}"
+  block:
+    - name: Wait for the target state and for each surviving server to accept traffic
+      ansible.builtin.command:
+        argv: [socat, STDIO, "UNIX-CONNECT:{{ kube_lb_socket }}"]
+        stdin: "show stat {{ kube_backend }} 4 -1 json"
+      delegate_to: "{{ lb_peer }}"
+      register: stats
+      until: >-
+        stats.rc == 0 and stats.stdout.startswith('[')
+        and backend_servers | map(attribute='svname') | sort == expected_servers
+        and target | length == 1 and target[0].status == lb_state
+        and peers | rejectattr('status', 'equalto', 'UP') | length == 0
+        and backend_servers | selectattr('status', 'equalto', 'UP') | rejectattr('weight', 'gt', 0) | length == 0
+      retries: 10
+      delay: 2
+      changed_when: false
+
+    - name: Record the observed server state and weight
+      ansible.builtin.set_fact:
+        kube_backends: >-
+          {{ kube_backends | default({}) | combine({lb_peer: {'server': target[0].svname, 'state': target[0].status,
+          'weight': target[0].weight | string}}) }}

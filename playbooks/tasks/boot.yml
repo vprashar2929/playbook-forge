@@ -1,0 +1,42 @@
+---
+- name: Verify target and previous boot entries exist
+  ansible.builtin.command:
+    argv: [grubby, "--info=/boot/vmlinuz-{{ item }}"]
+  loop: "{{ [prior_kernel, patch_kernel] if prior_kernel != patch_kernel else [patch_kernel] }}"
+  changed_when: false
+
+- name: Check whether the installed change requires a reboot
+  ansible.builtin.command: needs-restarting -r
+  environment: {LC_ALL: C}
+  register: after_hint
+  changed_when: false
+  failed_when: after_hint.rc not in [0, 1] or (after_hint.rc == 1 and 'Reboot is required' not in after_hint.stdout)
+
+- name: Decide whether to reboot or restore only the stopped service
+  ansible.builtin.set_fact:
+    reboot_required: "{{ prior_kernel != patch_kernel or after_hint.rc == 1 or patch_force_reboot | default(false) | bool }}"
+
+- name: Select the approved kernel for the next boot
+  ansible.builtin.command:
+    argv: [grubby, --set-default, "/boot/vmlinuz-{{ patch_kernel }}"]
+  changed_when: true
+  when: prior_kernel != patch_kernel
+
+- name: Reboot the guest and reconnect
+  ansible.builtin.reboot:
+    reboot_timeout: "{{ patch_reboot_timeout | default(300) }}"
+  when: reboot_required
+
+- name: Capture the boot identity after maintenance
+  ansible.builtin.command: cat /proc/sys/kernel/random/boot_id
+  register: final_boot
+  changed_when: false
+
+- name: Restore the service when a host reboot is unnecessary
+  ansible.builtin.systemd_service:
+    name: "{{ patch_role }}"
+    state: started
+  when: not reboot_required
+
+- name: Verify the running kernel after maintenance
+  ansible.builtin.import_tasks: verify-kernel.yml

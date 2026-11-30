@@ -28,3 +28,13 @@ rm "$testdir/inventory.sh.reads"
 if ansible-playbook -i "$testdir/inventory.sh" "$root/playbooks/patch.yml" -e "report_root=$testdir/direct" > "$testdir/direct.log" 2>&1; then exit 1; fi
 test "$(cat "$testdir/inventory.sh.reads")" = read
 jq -e '. == ["first", "second"]' "$testdir"/direct/window-*/targets.json >/dev/null
+
+# Conflicting extra vars must never redirect a platform entry to another service.
+for platform in redis kafka; do
+    ansible-playbook -i "$root/inventories/lab/hosts.yml" "$root/playbooks/$platform.yml" -e patch_target_group=all --list-hosts > "$testdir/hosts"
+    grep -Eq '^[[:space:]]*hosts \(1\):$' "$testdir/hosts"
+    grep -Eq "^[[:space:]]*lima-forge-${platform}$" "$testdir/hosts"
+done
+ansible-playbook -i "$root/inventories/kube-lab/hosts.yml" "$root/playbooks/kubernetes.yml" -e patch_target_group=kafka --limit lima-forge-w1 --list-hosts > "$testdir/hosts"
+grep -Eq '^[[:space:]]*hosts \(1\):$' "$testdir/hosts"
+grep -Eq '^[[:space:]]*lima-forge-w1$' "$testdir/hosts"

@@ -1,7 +1,7 @@
 ---
 - name: Check for an unresolved cluster maintenance hold
   ansible.builtin.stat:
-    path: /var/lib/playbook-forge-kubernetes.hold
+    path: "{{ kube_hold_path }}"
   delegate_to: "{{ groups.kube_lbs[0] }}"
   register: cluster_hold
 
@@ -62,7 +62,7 @@
       ansible.builtin.import_tasks: control-health.yml
 
     - name: Verify all API backends are up on both peers
-      ansible.builtin.include_tasks: lb.yml
+      ansible.builtin.include_tasks: haproxy.yml
       loop: "{{ groups.kube_lbs }}"
       loop_control: {loop_var: lb_peer}
       vars: {lb_state: UP}

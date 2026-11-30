@@ -2,7 +2,7 @@
 
 This pilot rehearses an approved Enterprise Linux 9 **OS patch window**. The Mac runs Ansible over SSH to two dedicated Rocky Linux VMs. One hosts Redis and the other hosts a Kafka broker/controller. The playbook patches the operating system on one host at a time, verifies the running kernel and waits for that host's platform to recover.
 
-The [Kubernetes patch pilot](docs/kubernetes-pilot.md) uses the same OS patch play with dedicated control-plane and worker VMs, stacked etcd, two API load balancers and a staged containerd update.
+The [Kubernetes patch pilot](docs/kubernetes-pilot.md) uses the shared OS patch sequence with dedicated control-plane and worker VMs, stacked etcd, two API load balancers and a staged containerd update.
 
 ## Patch architecture
 
@@ -10,7 +10,7 @@ The Engineer selects the approved hosts from a private inventory. The default ru
 
 ![Ansible patch workflow from host selection and readiness through patching, platform verification, and recovery after a failed check.](docs/assets/ansible-patching-architecture.png)
 
-If a check fails during maintenance, the selected rollout stops for the Engineer. The control node keeps the run evidence under `.run/`. The target host keeps its maintenance hold, and the first HAProxy peer in the Kubernetes inventory holds the cluster-wide lock. On success, Ansible saves verified evidence before releasing the holds.
+If a check fails during maintenance, the selected rollout stops for the Engineer. The control node keeps the run evidence under `.run/`. The host hold lives on the target. For Kubernetes, the first HAProxy peer holds the cluster-wide lock. On success, Ansible saves verified evidence before releasing the holds.
 
 To update the diagram, open the [editable Excalidraw source](docs/assets/ansible-patching-architecture.excalidraw), export the PNG alongside it, and commit both files together.
 
@@ -31,6 +31,16 @@ If you need the pinned Ansible version, install Lima and Python 3.12 (`brew inst
 
 `make ready` stages the advisory RPMs in a temporary directory, checks their signatures, previews the local DNF transaction and removes the staged files. Services stay online. `make patch` applies the approved transaction. The repeat run should report both hosts already current and healthy. `make stop` preserves the VM disks. To reset a disposable lab, stop the VMs, delete each with `limactl delete NAME`, then run `make lab`.
 
+## Select a platform
+
+Run the [Redis](playbooks/redis.yml), [Kafka](playbooks/kafka.yml) or [Kubernetes](playbooks/kubernetes.yml) playbook to select that platform within `patch_targets`. Each uses the same OS patch sequence and approval flag. Add `--list-hosts` to preview the selection without connecting to the servers. For Kubernetes, select exactly one worker or control-plane node with `--limit`. The HAProxy peers participate in control-plane maintenance. Patching the proxy hosts themselves would require a separate procedure.
+
+```sh
+ansible-playbook -i inventories/lab/hosts.yml playbooks/redis.yml
+ansible-playbook -i inventories/lab/hosts.yml playbooks/kafka.yml
+ansible-playbook -i inventories/kube-lab/hosts.yml playbooks/kubernetes.yml --limit lima-forge-w1
+```
+
 ## What the Engineer's patch run does
 
 | Manual step | Playbook behavior |
@@ -40,7 +50,7 @@ If you need the pinned Ansible version, install Lima and Python 3.12 (`brew inst
 | Preview, review and stage | DNF downloads the selected advisory upgrade and its dependencies from the approved repositories. Check the RPM headers against the approved missing builds, verify every signature, and preview the offline install. A proposed kernel removal or unrelated package removal stops the run before service shutdown. |
 | Prepare and patch | Acquire a persistent host hold. Archive and compare the service configuration. Run the site’s maintenance preparation, stop the service and check surviving peers where applicable. Install the staged RPMs with `ansible.builtin.dnf` and all repositories disabled. Compare DNF’s changes with the preview and record the new DNF history ID. An ambiguous history entry holds the run for review. |
 | Reboot and verify | Check old and new boot entries, select the approved kernel, reboot and reconnect when required. A package-only change that needs no reboot restarts the stopped service. Set `patch_force_reboot` if an active change window explicitly calls for reboot. Verify `uname -r`, installed targets, zero remaining scoped work, automatic service startup, failed units and reboot status. Sample role health twice across the observation interval before advancing. |
-| Close out | Save verified results on the controller before releasing the host hold, then record the release. An unreachable or unvisited host stays unverified. A failed or interrupted change holds the rollout for the Engineer. Authenticated rescanning is a separate verification step. |
+| Close out | Save verified results on the controller before releasing the host hold and, for Kubernetes, the cluster hold. Record completion after both applicable releases. An unreachable or unvisited host stays unverified. A failed or interrupted change holds the rollout for the Engineer. Authenticated rescanning is a separate verification step. |
 
 The lab intentionally permits an outage of each single instance. Host separation demonstrates that maintenance on Redis can stop before Kafka changes. Zero-downtime failover requires peers.
 
@@ -88,12 +98,12 @@ The two-VM lab does not authorize a client change. A separate client-side readin
 
 ## Evidence and contributions
 
-The playbook prints its private `.run/window-…` directory and saves the selected hosts, per-host outcomes, and RPM inventories there. A selected host with no outcome file is unverified. If an outcome says `verified - hold release unconfirmed`, inspect the host hold before retrying. Keep the evidence on storage available to the Engineer independently of the guests.
+The playbook prints its private `.run/window-…` directory and saves the selected hosts, per-host outcomes, and RPM inventories there. A selected host with no outcome file is unverified. An interruption can leave `verified - hold release unconfirmed` as the last report. If Ansible handles a release error, it records the failed step and the holds it could observe. Inspect the target and, for Kubernetes, the coordinating proxy before retrying. Keep the evidence on storage available to the Engineer independently of the guests.
 
 `before_health` contains the pre-patch baseline. `last_health` stays `null` until both post-maintenance platform checks pass. On a held patch, `outcome` identifies the failed step. After a reboot, Ansible reads `boot_id_after` as soon as it reconnects.
 
 For a consolidated `summary.json`, Ansible log, checksums and a checkout-wide lock across launcher invocations, use the optional [shell launcher](scripts/run-patch) with jq installed. It accepts the same inventory, limit and extra variables, plus `--recover` for recovery. An interrupted launcher can leave `.run/os-window.lock.d`. Reconcile that run before removing its lock.
 
-The [patch playbook](playbooks/patch.yml), [package verification tasks](playbooks/tasks/packages.yml) and [host maintenance tasks](playbooks/tasks/apply.yml) define the workflow for both entry points.
+The [shared task sequence](playbooks/tasks/patch-window.yml) defines the maintenance order for all patch entry points and the launcher. Platform checks live under [Redis](playbooks/tasks/redis/), [Kafka](playbooks/tasks/kafka/) and [Kubernetes](playbooks/tasks/kubernetes/). Kubernetes control-plane isolation and rejoin use the [HAProxy backend tasks](playbooks/tasks/kubernetes/haproxy.yml) on both proxies.
 
 To contribute, start with [CONTRIBUTING.md](CONTRIBUTING.md) for local checks, lab scenarios, and pull requests. Coding agents can find the relevant playbooks and project conventions in [AGENTS.md](AGENTS.md).

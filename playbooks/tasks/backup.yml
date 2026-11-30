@@ -1,0 +1,19 @@
+---
+- name: Create a private configuration backup directory
+  ansible.builtin.file:
+    path: "{{ backup_dir }}"
+    state: directory
+    mode: '0700'
+
+- name: Back up the configured service files
+  ansible.builtin.command:
+    argv: "{{ ['tar', '-cf', backup_dir ~ '/config.tar', '-C', '/', '--'] + (config_paths | map('regex_replace', '^/', '') | list) }}"
+  changed_when: true
+
+- name: Verify backup contents agree with the source files
+  ansible.builtin.command:
+    argv: [tar, -df, "{{ backup_dir }}/config.tar", -C, /]
+  changed_when: false
+
+- name: Record successful archive verification
+  ansible.builtin.set_fact: {backup_verified: true}

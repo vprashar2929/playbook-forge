@@ -1,0 +1,26 @@
+---
+- name: Check whether the host hold still exists
+  ansible.builtin.stat:
+    path: "{{ hold_path }}"
+  register: failed_hold
+  failed_when: false
+  ignore_unreachable: true
+
+- name: Describe the hold at the time of failure
+  ansible.builtin.set_fact:
+    hold_status: >-
+      {{ ('held' if failed_hold.stat.exists else 'hold absent')
+         if failed_hold.stat.exists is defined else 'hold status unknown' }}
+
+- name: Include the cluster hold in the Kubernetes failure record
+  ansible.builtin.include_tasks: kubernetes/failed-hold.yml
+  when: patch_role == 'kubelet'
+
+- name: Record the failed step on the controller
+  ansible.builtin.include_tasks: evidence.yml
+  vars:
+    outcome: "{{ hold_status }} - {{ ansible_failed_task.name }}"
+
+- name: Stop the selected group for Engineer review
+  ansible.builtin.fail:
+    msg: "Maintenance {{ hold_status }} on {{ inventory_hostname }}. Reconcile the host and controller evidence before retrying."
