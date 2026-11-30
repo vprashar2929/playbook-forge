@@ -1,42 +1,71 @@
 ---
-- name: Inspect local Redis liveness, replication, persistence and key count
-  ansible.builtin.command:
-    argv: "{{ ['redis-cli', '--raw'] + (redis_cli_args | default([])) + item }}"
-  loop: "{{ [['PING'], ['INFO'], ['DBSIZE']] + ([['CLUSTER', 'INFO']] if patch_topology == 'cluster' else []) }}"
+- name: Probe the configured Redis listener
+  vars:
+    redis_cli: "{{ ['redis-cli', '--raw', '-e'] + (redis_cli_args | default([])) }}"
   environment: "{{ {'REDISCLI_AUTH': redis_password} if redis_password is defined else {} }}"
   no_log: "{{ redis_password is defined }}"
-  register: redis
-  changed_when: false
+  block:
+    - name: Require Redis PING to return PONG
+      ansible.builtin.command:
+        argv: "{{ redis_cli + ['PING'] }}"
+      register: redis_ping
+      changed_when: false
+      failed_when: redis_ping.rc != 0 or redis_ping.stdout | trim != 'PONG'
 
-- name: Identify the local Redis service process
-  # Match the PID reported by Redis to the systemd unit.
+    - name: Read Redis INFO for server, persistence and replication checks
+      ansible.builtin.command:
+        argv: "{{ redis_cli + ['INFO'] }}"
+      register: redis_info
+      changed_when: false
+
+    - name: Read the Redis key count
+      ansible.builtin.command:
+        argv: "{{ redis_cli + ['DBSIZE'] }}"
+      register: redis_dbsize
+      changed_when: false
+      failed_when: redis_dbsize.rc != 0 or redis_dbsize.stdout | trim is not match('^[0-9]+$')
+
+    - name: Verify Redis Cluster health and slot coverage
+      ansible.builtin.command:
+        argv: "{{ redis_cli + ['CLUSTER', 'INFO'] }}"
+      register: redis_cluster_info
+      changed_when: false
+      failed_when: >-
+        redis_cluster_info.rc != 0 or 'cluster_state:ok' not in redis_cluster_info.stdout_lines
+        or 'cluster_slots_ok:16384' not in redis_cluster_info.stdout_lines
+      when: patch_topology == 'cluster'
+
+- name: Match the Redis process ID to the local systemd service
   ansible.builtin.command:
     argv: [systemctl, show, redis, --property=MainPID, --value]
   register: redis_pid
   changed_when: false
+  failed_when: >-
+    redis_pid.rc != 0 or redis_pid.stdout | int <= 0
+    or ('process_id:' ~ redis_pid.stdout) not in redis_info.stdout_lines
 
-- name: Match live Redis state to the declared topology
+- name: Verify Redis persistence
   vars:
-    info: "{{ redis.results[1].stdout_lines }}"
+    info: "{{ redis_info.stdout_lines }}"
   ansible.builtin.assert:
     that:
-      - redis_pid.stdout | int > 0 and ('process_id:' ~ redis_pid.stdout) in info
-      - redis.results[0].stdout | trim == 'PONG'
-      - redis.results[2].stdout | trim is match('^[0-9]+$')
       - "'loading:0' in info and 'rdb_last_bgsave_status:ok' in info and 'rdb_bgsave_in_progress:0' in info"
       - "'aof_enabled:0' in info or ('aof_last_write_status:ok' in info and 'aof_rewrite_in_progress:0' in info)"
+
+- name: Verify Redis replication and the declared topology
+  vars:
+    info: "{{ redis_info.stdout_lines }}"
+  ansible.builtin.assert:
+    that:
       - patch_topology != 'single_node' or ('role:master' in info and 'cluster_enabled:0' in info and 'connected_slaves:0' in info)
-      - >-
-        patch_topology != 'cluster' or ('cluster_enabled:1' in info
-        and 'cluster_state:ok' in redis.results[3].stdout_lines
-        and 'cluster_slots_ok:16384' in redis.results[3].stdout_lines)
+      - "patch_topology != 'cluster' or 'cluster_enabled:1' in info"
       - "'role:slave' not in info or ('master_link_status:up' in info and 'master_sync_in_progress:0' in info)"
 
 - name: Record Redis role, persistence and key count
   ansible.builtin.set_fact:
     role_evidence:
       replication: >-
-        {{ redis.results[1].stdout_lines
+        {{ redis_info.stdout_lines
            | select('match', '^(redis_version|role|connected_slaves|master_link_status|master_sync_in_progress|aof_enabled|rdb_last_bgsave_status):')
            | list }}
-      keys: "{{ redis.results[2].stdout }}"
+      keys: "{{ redis_dbsize.stdout }}"

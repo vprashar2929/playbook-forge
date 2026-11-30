@@ -1,0 +1,14 @@
+#!/bin/sh
+# Model a Redis account allowed to PING but denied INFO.
+error_status=0
+for arg in "$@"; do
+    case "$arg" in
+        -e) error_status=1 ;;
+        PING) echo PONG; exit 0 ;;
+        INFO)
+            if [ "$error_status" = 1 ]; then exec 1>&2; fi
+            echo 'NOPERM this user has no permissions to run INFO'
+            exit "$error_status" ;;
+    esac
+done
+exit 2

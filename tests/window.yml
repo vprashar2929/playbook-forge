@@ -17,6 +17,26 @@
     hold_path: "{{ scratch.path }}/hold"
     host_record: "{{ window_dir }}/host-{{ inventory_hostname | hash('sha256') }}.json"
   tasks:
+    - name: Verify a Redis denial is reported by the INFO probe
+      environment:
+        PATH: "{{ playbook_dir }}/fixtures:{{ ansible_facts['env']['PATH'] }}"
+      block:
+        - name: Run the Redis health checks with INFO denied
+          ansible.builtin.include_tasks: ../playbooks/tasks/redis/health.yml
+          vars:
+            patch_topology: single_node
+
+        - name: Fail if the denied INFO command was accepted
+          ansible.builtin.fail:
+            msg: Redis health checks accepted an account that cannot read INFO.
+      rescue:
+        - name: Require the INFO permission error before any later probe
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_result.cmd[-1] == 'INFO'
+              - ansible_failed_result.rc == 1
+              - "'NOPERM' in ansible_failed_result.stderr"
+
     - name: Allocate a private test directory
       ansible.builtin.tempfile:
         state: directory
